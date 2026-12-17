@@ -1,23 +1,36 @@
 # EZÃ
 
-EZÃ is an in-memory RESP2 cache server that ranks entries by the estimated money needed to recompute them. Its GDSF policy combines access frequency, integer micro-USD recomputation cost, and accounted entry size. LRU is available for comparison. Named cost classes provide write-time cost snapshots. Native leases coordinate concurrent fills with globally increasing fencing tokens, while a metadata-only Shadow LRU estimates how a conventional LRU cache would have performed under the same logical limits.
+**An economic cache server in Rust — optimize recomputation cost, not just hit rate.**
 
-The original small deterministic 400-operation expensive LLM trace measured 93 hits and 1,813,550 micro-USD estimated recomputation for LRU, versus 88 hits and 415,200 micro-USD for GDSF-f1. The larger 20,000-operation run below uses the same memory budget and shows both the LLM and shifting hot-set cases. Timings are from one executed run and vary with system load.
+EZÃ is a RESP2-compatible in-memory cache implementing the [documented command subset](docs/PROTOCOL.md). It combines four primitives inside one server:
 
-| Workload | Policy | Hits | Misses | Hit rate | Est. cost (micro-USD) | Evictions | Shadow metadata B | Elapsed ns |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| expensive_llm | LRU | 4969 | 15031 | 0.2485 | 95606600 | 15015 | 0 | 9943298 |
-| expensive_llm | GDSF-f1 | 5017 | 14983 | 0.2509 | 1148750 | 14967 | 0 | 8236977 |
-| expensive_llm | GDSF-f0 | 5011 | 14989 | 0.2505 | 26523650 | 14973 | 0 | 5611402 |
-| expensive_llm | GDSF-f1+Shadow | 5017 | 14983 | 0.2509 | 1148750 | 14967 | 1120 | 10947359 |
-| shifting_hot_set | LRU | 16761 | 3239 | 0.8380 | 323900 | 3223 | 0 | 3473029 |
-| shifting_hot_set | GDSF-f1 | 16348 | 3652 | 0.8174 | 365200 | 3636 | 0 | 3597866 |
-| shifting_hot_set | GDSF-f0 | 16026 | 3974 | 0.8013 | 397400 | 3958 | 0 | 3427485 |
-| shifting_hot_set | GDSF-f1+Shadow | 16348 | 3652 | 0.8174 | 365200 | 3636 | 1120 | 7198904 |
+- **Cost-aware GDSF eviction** ranks entries by integer micro-USD recomputation cost, accounted size, and access frequency. Named cost classes use write-time snapshots.
+- **Native single-flight leases** (`CACHE.LEASE.*`) use globally increasing fencing tokens. `DEL`, direct `SET`, `EXPIRE <= 0`, and `FLUSHDB` invalidate active leases.
+- **Metadata-only Shadow LRU** simulates conventional LRU under the same logical capacity limits. Its counterfactual eviction savings are separate from stampede avoidance.
+- **Built-in observability** exposes `COST.STATS*` JSON replies and Prometheus metrics at `/metrics` with the `eza_` prefix.
 
-The LLM trace rewards cost-aware retention; the shifting hot-set favors LRU here. The full Shadow variant includes accounting work, so its timing difference is not an isolated simulator cost. See [benchmarks](docs/BENCHMARKS.md) for the 400-operation results, throughput and latency, methodology, and all ten workloads.
+## Why hit rate can mislead
+
+These are **synthetic, deterministic 20,000-operation traces** with a 16-entry cache. Elapsed times come from one run; the generator, full 400-operation results, and Criterion timings are in [BENCHMARKS.md](docs/BENCHMARKS.md).
+
+| Workload | Policy | Hit rate | Est. recomputation cost | Evictions | Shadow metadata | Elapsed |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| Expensive LLM | LRU | 24.85% | $95.606600 (`95,606,600` µUSD) | 15,015 | 0 B | 9.94 ms |
+| Expensive LLM | GDSF (`initial_freq=0`) | 25.05% | $26.523650 (`26,523,650` µUSD) | 14,973 | 0 B | 5.61 ms |
+| Expensive LLM | **GDSF (`initial_freq=1`)** | **25.09%** | **$1.148750 (`1,148,750` µUSD)** | 14,967 | 0 B | 8.24 ms |
+| Expensive LLM | GDSF (`f1`) + Shadow/accounting | 25.09% | $1.148750 (`1,148,750` µUSD) | 14,967 | 1,120 B | 10.95 ms |
+| Shifting hot-set | **LRU** | **83.80%** | **$0.323900 (`323,900` µUSD)** | 3,223 | 0 B | 3.47 ms |
+| Shifting hot-set | GDSF (`initial_freq=1`) | 81.74% | $0.365200 (`365,200` µUSD) | 3,636 | 0 B | 3.60 ms |
+| Shifting hot-set | GDSF (`initial_freq=0`) | 80.13% | $0.397400 (`397,400` µUSD) | 3,958 | 0 B | 3.43 ms |
+| Shifting hot-set | GDSF (`f1`) + Shadow/accounting | 81.74% | $0.365200 (`365,200` µUSD) | 3,636 | 1,120 B | 7.20 ms |
+
+On the mixed-cost LLM trace, GDSF-f1 has a 0.24 percentage-point higher hit rate than LRU and **98.8% lower estimated recomputation cost** (83.2×). GDSF-f0 costs 23.1× more than f1: an expensive new entry starts with no cost-weighted priority until it is accessed again. On the uniform-cost shifting hot-set, GDSF-f1 costs 12.8% more than LRU and has a 2.06 percentage-point lower hit rate as formerly hot keys retain frequency.
+
+Shadow savings are **estimated counterfactuals, not realized cash savings**. `coalesced_waits` counts `WAIT` replies to competing `CACHE.LEASE.ACQUIRE` calls, including retries by the same client, rather than unique client identities. The `+ Shadow/accounting` timings include the full server-state path; they do not isolate Shadow LRU CPU cost.
 
 ## Build and run
+
+Rust stable with edition 2024 support is required.
 
 ```sh
 git clone git@github.com:shayen71421/eza.git
@@ -28,9 +41,11 @@ cargo run --release -- --host 127.0.0.1 --port 6379 --metrics-port 9090 \
   --max-entries 100000 --max-bytes 67108864 --eviction-policy gdsf --initial-freq 1
 ```
 
-`cargo run -- --help` lists all flags, including `--ms-to-microusd`, `--default-lease-timeout-ms`, and `--wait-retry-ms`. Structured logs honor `RUST_LOG`. The metrics listener serves `GET /metrics` on port 9090 by default.
+The default policy is GDSF with `--initial-freq 1`. Use `--eviction-policy lru` for a recency baseline or `--initial-freq 0` to compare admission behavior. `--ms-to-microusd RATE` converts supplied or observed milliseconds into micro-USD; without it, durations are telemetry only. `cargo run -- --help` lists all flags. Structured logs honor `RUST_LOG`. The Prometheus listener uses port 9090 by default.
 
-## Examples
+## Try the commands
+
+With the server running, use a RESP2 client such as `redis-cli`:
 
 ```sh
 redis-cli PING
@@ -39,14 +54,17 @@ redis-cli SET report payload CLASS sql:heavy EX 60
 redis-cli GET report
 redis-cli COST.STATS
 redis-cli COST.STATS TOPKEYS 5
-redis-cli CACHE.LEASE.ACQUIRE missing-key
-# A LEASE reply gives a token. Use that token for the matching commit:
-redis-cli CACHE.LEASE.COMMIT missing-key 123456789 result COST_MICROUSD 800
 curl http://127.0.0.1:9090/metrics
 ```
 
-The token above is illustrative; use the token returned by your own `CACHE.LEASE.ACQUIRE`. A competing acquisition returns `WAIT` with a retry interval. The server rejects stale tokens after deletion, direct writes, immediate expiration, or flush. EZÃ implements the commands in [the protocol reference](docs/PROTOCOL.md), not the full Redis command set.
+For a missing key, run `redis-cli --raw CACHE.LEASE.ACQUIRE missing-key`. A `LEASE` reply contains the fencing token and timeout in milliseconds. Commit with **the token returned by your own acquisition**:
 
-`COST.STATS` reports estimated counterfactual savings against Shadow LRU, **not guaranteed realized cash savings**. `coalesced_waits` counts rejected concurrent `CACHE.LEASE.ACQUIRE` calls, including repeated retries by the same client; it does not count unique client identities. Stampede avoidance is reported separately from eviction savings.
+```sh
+redis-cli CACHE.LEASE.COMMIT missing-key TOKEN_FROM_ACQUIRE result COST_MICROUSD 800
+```
 
-More detail: [architecture](docs/ARCHITECTURE.md), [cost model](docs/COST_MODEL.md), [benchmarks](docs/BENCHMARKS.md), and [design decisions](docs/DESIGN_DECISIONS.md). The original [specification](SPEC.md) remains tracked.
+Replace `TOKEN_FROM_ACQUIRE` with that integer before running the command. A competing acquisition returns `WAIT` with a retry interval. Invalid, expired, or invalidated tokens cannot commit. See the [protocol reference](docs/PROTOCOL.md) for exact syntax and replies; EZÃ does not implement the full Redis command set.
+
+## Further reading
+
+[Architecture](docs/ARCHITECTURE.md) · [Cost model](docs/COST_MODEL.md) · [Benchmarks](docs/BENCHMARKS.md) · [Design decisions](docs/DESIGN_DECISIONS.md) · [Specification](SPEC.md)
