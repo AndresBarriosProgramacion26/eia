@@ -1,0 +1,103 @@
+use bytes::Bytes;
+use eza::economics::Cost;
+use eza::engine::{
+    Cache, CacheConfig, GdsfPolicy, PRIORITY_SCALE, PutOptions, entry_size, gdsf_priority,
+};
+use std::time::Instant;
+
+fn b(s: &str) -> Bytes {
+    Bytes::copy_from_slice(s.as_bytes())
+}
+fn cache(entries: usize, initial: u32) -> Cache<GdsfPolicy> {
+    Cache::with_initial_freq(
+        CacheConfig {
+            max_entries: entries,
+            max_bytes: 10000,
+        },
+        GdsfPolicy::new(),
+        initial,
+    )
+}
+fn put(c: &mut Cache<GdsfPolicy>, k: &str, v: &str, cost: u64) -> Vec<eza::engine::Entry> {
+    c.put(
+        b(k),
+        b(v),
+        PutOptions {
+            cost: Cost { micro_usd: cost },
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn expensive_small_survives_cheap_large() {
+    let mut c = cache(2, 1);
+    put(&mut c, "exp", "x", 1000);
+    put(&mut c, "cheap", &"y".repeat(500), 1);
+    assert_eq!(put(&mut c, "new", "z", 100)[0].key, b("cheap"));
+    assert!(c.peek(b"exp").is_some());
+}
+
+#[test]
+fn equal_scores_evict_oldest_and_access_refreshes_tie() {
+    let mut c = cache(2, 0);
+    put(&mut c, "a", "x", 5);
+    put(&mut c, "b", "x", 5);
+    assert_eq!(put(&mut c, "c", "x", 5)[0].key, b("a"));
+    let mut c = cache(2, 1);
+    put(&mut c, "a", "x", 0);
+    put(&mut c, "b", "x", 0);
+    c.get(b"a", Instant::now());
+    assert_eq!(put(&mut c, "c", "x", 0)[0].key, b("b"));
+}
+
+#[test]
+fn frequency_scaling_and_hot_cheap_vs_cold_expensive() {
+    let mut c = cache(2, 1);
+    put(&mut c, "cheap", "x", 2);
+    put(&mut c, "exp", "x", 5);
+    for _ in 0..3 {
+        c.get(b"cheap", Instant::now());
+    }
+    assert_eq!(c.peek(b"cheap").unwrap().access_count, 4);
+    assert_eq!(put(&mut c, "new", "x", 10)[0].key, b("exp"));
+}
+
+#[test]
+fn initial_frequency_zero_vs_one() {
+    let mut zero = cache(2, 0);
+    let mut one = cache(2, 1);
+    put(&mut zero, "a", "x", 100);
+    put(&mut one, "a", "x", 100);
+    assert_eq!(zero.policy().priority(b"a"), Some(0));
+    assert!(one.policy().priority(b"a").unwrap() > 0);
+    zero.get(b"a", Instant::now());
+    assert_eq!(zero.peek(b"a").unwrap().access_count, 1);
+    assert!(zero.policy().priority(b"a").unwrap() > 0);
+}
+
+#[test]
+fn score_uses_accounted_size_once_and_saturates() {
+    let size = entry_size(b"a", b"x");
+    assert_eq!(gdsf_priority(0, 1, 66, size), PRIORITY_SCALE);
+    assert_eq!(gdsf_priority(u128::MAX, u32::MAX, u64::MAX, 1), u128::MAX);
+    assert_eq!(gdsf_priority(0, 0, u64::MAX, 0), 0);
+}
+
+#[test]
+fn zero_cost_and_aging() {
+    let mut c = cache(2, 1);
+    put(&mut c, "zero", "x", 0);
+    put(&mut c, "priced", "x", 10);
+    assert_eq!(put(&mut c, "new", "x", 20)[0].key, b("zero"));
+    assert_eq!(c.policy().inflation_l(), 0);
+    assert_eq!(put(&mut c, "later", "x", 30)[0].key, b("priced"));
+    let l = c.policy().inflation_l();
+    assert_eq!(l, gdsf_priority(0, 1, 10, entry_size(b"priced", b"x")));
+    assert_eq!(gdsf_priority(l, 1, 0, entry_size(b"late_zero", b"x")), l);
+    let next_l = c.policy().priority(b"new").unwrap();
+    assert_eq!(put(&mut c, "late_zero", "x", 0)[0].key, b("new"));
+    assert_eq!(c.policy().inflation_l(), next_l);
+    assert_eq!(c.policy().priority(b"late_zero"), Some(next_l));
+}

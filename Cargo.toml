@@ -1,0 +1,11 @@
+[package]
+name = "eza"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/shayen71421/eza"
+description = "EZÃ economic in-memory cache"
+
+[dependencies]
+bytes = "1"
+thiserror = "2"
