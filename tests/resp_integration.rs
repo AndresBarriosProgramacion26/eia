@@ -439,6 +439,20 @@ fn resp2_frame_roundtrip_and_partial_parser() {
 }
 
 #[test]
+fn cli_help_describes_the_active_metrics_listener() {
+    use clap::{Parser, error::ErrorKind};
+    use eia::config::Cli;
+
+    let help = Cli::try_parse_from(["eia", "--help"]).unwrap_err();
+    assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+    let help = help.to_string();
+    let (_, metrics) = help.split_once("--metrics-port").expect("metrics option");
+    let metrics = metrics.split("--max-entries").next().unwrap();
+    assert!(metrics.contains("Port for the Prometheus metrics listener"));
+    assert!(metrics.contains("[default: 9090]"));
+}
+
+#[test]
 fn cli_accepts_all_phase_five_flags() {
     use clap::Parser;
     use eia::config::{Cli, PolicyChoice};
