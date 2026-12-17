@@ -8,16 +8,22 @@ From the repository root:
 
 ```sh
 cargo bench --bench workloads
+cargo bench --bench workloads -- --large
 cargo bench --bench eviction -- --noplot
 ```
 
-`benches/support/mod.rs` generates deterministic traces using a fixed xorshift seed. Each non-stampede run replays 400 operations with `max_entries=16` and `max_bytes=4096`. Uniform draws 64 keys; Zipfian samples integer harmonic rank weights; hot-set puts 80% of accesses in 8 keys; shifting hot-set moves those 8 keys halfway through. LLM and SQL workloads assign high recomputation costs to selected keys. Large cheap values are 512 bytes; small expensive values are 8 bytes. Cold single-access uses 400 unique keys. Stampede runs 20 rounds of 8 simultaneous acquisitions for economic metrics, and one round of 4 for Criterion. Each successful stampede fill costs 1,000 micro-USD.
+`benches/support/mod.rs` generates deterministic traces using a fixed xorshift seed. The original non-stampede run replays 400 operations with `max_entries=16` and `max_bytes=4096`. Uniform draws 64 keys; Zipfian samples integer harmonic rank weights; hot-set puts 80% of accesses in 8 keys; shifting hot-set moves those 8 keys halfway through. LLM and SQL workloads assign high recomputation costs to selected keys. Large cheap values are 512 bytes; small expensive values are 8 bytes. Cold single-access uses 400 unique keys. Stampede runs 20 rounds of 8 simultaneous acquisitions for economic metrics, and one round of 4 for Criterion. Each successful stampede fill costs 1,000 micro-USD.
 
 LRU, GDSF with initial frequency 1, and GDSF with initial frequency 0 use the same direct cache API and limits. `GDSF-f1+Shadow` uses the full `ServerState`, including Shadow LRU and economic accounting. The timing difference therefore includes all extra state work, and is not an isolated Shadow LRU allocation cost. For stampede, baseline variants use the same cache and lease coordinator under one mutex, while the Shadow variant uses the full state. `shadow_metadata_bytes` is the separate estimate outside the simulated cache limit.
 
 The economic run counts estimated recomputation cost only on cache misses or completed fills. It does not measure actual billed expenditure. Its `elapsed_ns`, throughput, and latency are one executed run; the trace and counts are reproducible, while timings vary. In the stampede rows, `ops` counts acquisition attempts and `misses` counts lease grants; WAIT replies are not second misses.
 
-## Deterministic economic run
+## Original 400-operation deterministic economic run
+
+
+The original expensive LLM result is a **small, deterministic 400-operation trace**. It is useful for checking policy behavior quickly, but it can be sensitive to initial cache filling and a short sequence of key choices. The separate 20,000-operation run below uses the same generator, costs, and memory budget to show whether the policy pattern persists over a longer trace. It is still one deterministic workload, not a claim about production traffic or statistical confidence.
+
+**Initial frequency audit.** `GDSF-f1` gives a new item its cost-weighted priority immediately. `GDSF-f0` starts it at the inflation value `L`; an expensive item must receive a hit before its high cost raises its priority. That explains why f0 can have a similar or even higher hit rate yet incur much higher estimated cost on the LLM traces. On `cold_single_access`, every key appears once: LRU, f1, and f0 each record 0 hits, 400 misses, and 4,000,000 micro-USD. Their insertion priorities can change which unused key is evicted, but cannot avoid a recomputation in this trace. The small timing differences there are measured runtime variation, not an economic win for either frequency setting.
 
 | Workload | Variant | Ops | Hits | Misses | Hit ratio | Est. cost (micro-USD) | Evictions | Memory B | Shadow metadata B | Stampede avoided (micro-USD) | Elapsed ns | Ops/s | µs/op |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -61,6 +67,25 @@ The economic run counts estimated recomputation cost only on cache misses or com
 | concurrent_stampede | GDSF-f1 | 160 | 0 | 20 | 0.0000 | 20000 | 4 | 1318 | 0 | 140000 | 2785582 | 57438.6 | 17.410 |
 | concurrent_stampede | GDSF-f0 | 160 | 0 | 20 | 0.0000 | 20000 | 4 | 1322 | 0 | 140000 | 3231642 | 49510.4 | 20.198 |
 | concurrent_stampede | GDSF-f1+Shadow | 160 | 0 | 20 | 0.0000 | 20000 | 4 | 1318 | 1194 | 140000 | 2785676 | 57436.7 | 17.410 |
+
+## Larger 20,000-operation deterministic run
+
+The same `max_entries=16`, `max_bytes=4096`, fixed xorshift seed, and per-key costs apply to every variant. `elapsed_ns`, ops/s, and µs/op are from this one executed run and will vary on rerun.
+
+| Workload | Variant | Ops | Hits | Misses | Hit ratio | Est. cost (micro-USD) | Evictions | Memory B | Shadow metadata B | Stampede avoided (micro-USD) | Elapsed ns | Ops/s | µs/op |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| expensive_llm | LRU | 20000 | 4969 | 15031 | 0.2485 | 95606600 | 15015 | 1631 | 0 | 0 | 9943298 | 2011405.1 | 0.497 |
+| expensive_llm | GDSF-f1 | 20000 | 5017 | 14983 | 0.2509 | 1148750 | 14967 | 1624 | 0 | 0 | 8236977 | 2428075.3 | 0.412 |
+| expensive_llm | GDSF-f0 | 20000 | 5011 | 14989 | 0.2505 | 26523650 | 14973 | 1624 | 0 | 0 | 5611402 | 3564171.7 | 0.281 |
+| expensive_llm | GDSF-f1+Shadow | 20000 | 5017 | 14983 | 0.2509 | 1148750 | 14967 | 1624 | 1120 | 0 | 10947359 | 1826924.6 | 0.547 |
+| shifting_hot_set | LRU | 20000 | 16761 | 3239 | 0.8380 | 323900 | 3223 | 1631 | 0 | 0 | 3473029 | 5758662.0 | 0.174 |
+| shifting_hot_set | GDSF-f1 | 20000 | 16348 | 3652 | 0.8174 | 365200 | 3636 | 1624 | 0 | 0 | 3597866 | 5558850.7 | 0.180 |
+| shifting_hot_set | GDSF-f0 | 20000 | 16026 | 3974 | 0.8013 | 397400 | 3958 | 1624 | 0 | 0 | 3427485 | 5835182.4 | 0.171 |
+| shifting_hot_set | GDSF-f1+Shadow | 20000 | 16348 | 3652 | 0.8174 | 365200 | 3636 | 1624 | 1120 | 0 | 7198904 | 2778200.7 | 0.360 |
+
+For the larger LLM trace, GDSF-f1 recorded 5,017 hits and 1,148,750 micro-USD estimated cost, while f0 recorded 5,011 hits and 26,523,650 micro-USD. LRU recorded 4,969 hits and 95,606,600 micro-USD. The longer trace supports the earlier observation that cost-weighted first admission matters for these expensive keys. On the shifting hot-set, LRU recorded 16,761 hits and 323,900 micro-USD; GDSF-f1 recorded 16,348 hits and 365,200 micro-USD; f0 recorded 16,026 hits and 397,400 micro-USD. Frequency and aging can retain formerly hot entries after the hot set moves.
+
+The full GDSF-f1+Shadow state reported 1,120 estimated shadow metadata bytes at the end of both larger runs. Its LLM run took 10,947,359 ns versus 8,236,977 ns for direct GDSF-f1; its shifting hot-set run took 7,198,904 ns versus 3,597,866 ns. This in-process trade-off pays extra CPU time to keep counterfactual LRU and accounting data. It includes `ServerState` dispatch and attribution work as well as Shadow LRU, so these timings do not isolate the simulator's own CPU cost. The Shadow view is observational and does not change Production's hit, miss, or eviction choices.
 
 ## Criterion throughput and latency
 

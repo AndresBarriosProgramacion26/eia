@@ -2,7 +2,20 @@
 
 EZÃ is an in-memory RESP2 cache server that ranks entries by the estimated money needed to recompute them. Its GDSF policy combines access frequency, integer micro-USD recomputation cost, and accounted entry size. LRU is available for comparison. Named cost classes provide write-time cost snapshots. Native leases coordinate concurrent fills with globally increasing fencing tokens, while a metadata-only Shadow LRU estimates how a conventional LRU cache would have performed under the same logical limits.
 
-On the executed 400-operation expensive LLM trace, LRU had 93 hits and 1,813,550 micro-USD of estimated recomputation; GDSF (`initial_freq=1`) had 88 hits and 415,200 micro-USD. This illustrates why hit ratio alone can misstate the value of a cache. See [benchmarks](docs/BENCHMARKS.md) for the full workload-specific results and methodology.
+The original small deterministic 400-operation expensive LLM trace measured 93 hits and 1,813,550 micro-USD estimated recomputation for LRU, versus 88 hits and 415,200 micro-USD for GDSF-f1. The larger 20,000-operation run below uses the same memory budget and shows both the LLM and shifting hot-set cases. Timings are from one executed run and vary with system load.
+
+| Workload | Policy | Hits | Misses | Hit rate | Est. cost (micro-USD) | Evictions | Shadow metadata B | Elapsed ns |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| expensive_llm | LRU | 4969 | 15031 | 0.2485 | 95606600 | 15015 | 0 | 9943298 |
+| expensive_llm | GDSF-f1 | 5017 | 14983 | 0.2509 | 1148750 | 14967 | 0 | 8236977 |
+| expensive_llm | GDSF-f0 | 5011 | 14989 | 0.2505 | 26523650 | 14973 | 0 | 5611402 |
+| expensive_llm | GDSF-f1+Shadow | 5017 | 14983 | 0.2509 | 1148750 | 14967 | 1120 | 10947359 |
+| shifting_hot_set | LRU | 16761 | 3239 | 0.8380 | 323900 | 3223 | 0 | 3473029 |
+| shifting_hot_set | GDSF-f1 | 16348 | 3652 | 0.8174 | 365200 | 3636 | 0 | 3597866 |
+| shifting_hot_set | GDSF-f0 | 16026 | 3974 | 0.8013 | 397400 | 3958 | 0 | 3427485 |
+| shifting_hot_set | GDSF-f1+Shadow | 16348 | 3652 | 0.8174 | 365200 | 3636 | 1120 | 7198904 |
+
+The LLM trace rewards cost-aware retention; the shifting hot-set favors LRU here. The full Shadow variant includes accounting work, so its timing difference is not an isolated simulator cost. See [benchmarks](docs/BENCHMARKS.md) for the 400-operation results, throughput and latency, methodology, and all ten workloads.
 
 ## Build and run
 

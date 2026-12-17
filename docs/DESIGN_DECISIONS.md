@@ -11,3 +11,5 @@
 - **Measured benchmark scope.** Direct-cache baselines compare LRU and GDSF under identical traces. The full-state variant measures Shadow LRU plus accounting overhead, which is explicitly labeled in benchmark results.
 
 Deferred v2 ideas in the specification include io_uring, NUMA pinning, hugepages, WASM, replication, distributed clustering, WAL, persistence, Lua scripting, full Redis compatibility, machine-learning eviction, and complex admission. None are implemented here.
+
+A future v2 might offer optional `--shadow off` or sampled Shadow LRU mode for deployments that prefer less in-process counterfactual overhead. Neither mode is implemented in v1; the current server always maintains Shadow LRU. Such an option would need explicit semantics for disabled or sampled savings estimates.
