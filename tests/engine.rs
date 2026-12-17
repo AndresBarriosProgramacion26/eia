@@ -67,6 +67,8 @@ fn byte_limit_and_oversized_rejection_preserves_existing() {
         AdmissionError::Oversized
     );
     assert_eq!(c.peek(b"a").unwrap().seq_id, seq);
+    assert_eq!(c.peek(b"a").unwrap().value, b("1"));
+    assert_eq!(c.bytes_used(), 132);
     assert_eq!(c.get(b"a", now), Some(b("1")));
     let evicted = put(&mut c, "c", "3");
     assert_eq!(evicted[0].key, b("b"));

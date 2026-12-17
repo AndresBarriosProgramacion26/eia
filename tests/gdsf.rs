@@ -82,6 +82,7 @@ fn score_uses_accounted_size_once_and_saturates() {
     let size = entry_size(b"a", b"x");
     assert_eq!(gdsf_priority(0, 1, 66, size), PRIORITY_SCALE);
     assert_eq!(gdsf_priority(u128::MAX, u32::MAX, u64::MAX, 1), u128::MAX);
+    assert_eq!(gdsf_priority(u128::MAX - 1, 1, 1, 1), u128::MAX);
     assert_eq!(gdsf_priority(0, 0, u64::MAX, 0), 0);
 }
 
@@ -100,4 +101,16 @@ fn zero_cost_and_aging() {
     assert_eq!(put(&mut c, "late_zero", "x", 0)[0].key, b("new"));
     assert_eq!(c.policy().inflation_l(), next_l);
     assert_eq!(c.policy().priority(b"late_zero"), Some(next_l));
+}
+
+#[test]
+fn initial_frequency_changes_first_victim() {
+    let mut zero = cache(2, 0);
+    let mut one = cache(2, 1);
+    for c in [&mut zero, &mut one] {
+        put(c, "exp", "x", 100);
+        put(c, "cheap", "x", 1);
+    }
+    assert_eq!(put(&mut zero, "new", "x", 1000)[0].key, b("exp"));
+    assert_eq!(put(&mut one, "new", "x", 1000)[0].key, b("cheap"));
 }

@@ -18,6 +18,9 @@ pub struct Entry {
     pub accounted_size_bytes: usize,
     pub cost: Cost,
     pub class: Option<String>,
+    pub supplied_ms: Option<u64>,
+    /// Observed fill latency, including scheduling and network delays.
+    pub observed_fill_ms: Option<u64>,
     pub expires_at: Option<Instant>,
     pub access_count: u32,
     pub seq_id: u128,

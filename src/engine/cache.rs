@@ -9,6 +9,8 @@ use std::time::Instant;
 pub struct PutOptions {
     pub cost: Cost,
     pub class: Option<String>,
+    pub supplied_ms: Option<u64>,
+    pub observed_fill_ms: Option<u64>,
     pub expires_at: Option<Instant>,
 }
 
@@ -126,6 +128,10 @@ impl<P: EvictionPolicy> Cache<P> {
         !self.expire_key(key, now) && self.entries.contains_key(key)
     }
 
+    pub fn validate_put(&self, key: &[u8], value: &[u8]) -> Result<usize, AdmissionError> {
+        admit(self.config, key, value)
+    }
+
     /// Validates admission before touching an old value or evicting any victim.
     pub fn put(
         &mut self,
@@ -133,9 +139,19 @@ impl<P: EvictionPolicy> Cache<P> {
         value: Bytes,
         options: PutOptions,
     ) -> Result<Vec<Entry>, AdmissionError> {
+        self.put_at(key, value, options, Instant::now())
+    }
+
+    pub fn put_at(
+        &mut self,
+        key: Bytes,
+        value: Bytes,
+        options: PutOptions,
+        now: Instant,
+    ) -> Result<Vec<Entry>, AdmissionError> {
         let size = admit(self.config, &key, &value)?;
         let seq = self.sequence()?;
-        self.sweep_expired(Instant::now());
+        self.sweep_expired(now);
         self.remove_internal(&key, RemovalReason::Replace);
         let mut evicted = Vec::new();
         while self.entries.len() >= self.config.max_entries
@@ -155,6 +171,8 @@ impl<P: EvictionPolicy> Cache<P> {
             accounted_size_bytes: size,
             cost: options.cost,
             class: options.class,
+            supplied_ms: options.supplied_ms,
+            observed_fill_ms: options.observed_fill_ms,
             expires_at: options.expires_at,
             access_count: self.initial_freq,
             seq_id: seq,
@@ -171,6 +189,16 @@ impl<P: EvictionPolicy> Cache<P> {
         } else {
             self.remove_internal(key, RemovalReason::Delete)
         }
+    }
+
+    pub fn set_expiration(&mut self, key: &[u8], now: Instant, expires_at: Instant) -> bool {
+        if !self.exists(key, now) {
+            return false;
+        }
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.expires_at = Some(expires_at);
+        }
+        true
     }
 
     pub fn sweep_expired(&mut self, now: Instant) -> usize {

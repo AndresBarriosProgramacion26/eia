@@ -137,3 +137,89 @@ fn class_snapshot_survives_registry_update_and_priority_stays_fixed() {
     assert_eq!(cache.peek(b"new").unwrap().cost.micro_usd, 900);
     assert_eq!(classes.list()[0].name, "llm:sonnet");
 }
+
+#[test]
+fn signed_savings_saturates_without_cast_wrap() {
+    let mut stats = eza::economics::CostStats {
+        shadow_lru_cost_micro_usd: u128::MAX,
+        production_cost_micro_usd: u128::MAX - 9,
+        ..Default::default()
+    };
+    stats.refresh_savings();
+    assert_eq!(stats.eviction_savings_micro_usd, 9);
+    stats.production_cost_micro_usd = 0;
+    stats.refresh_savings();
+    assert_eq!(stats.eviction_savings_micro_usd, i128::MAX);
+    stats.shadow_lru_cost_micro_usd = 0;
+    stats.production_cost_micro_usd = u128::MAX;
+    stats.refresh_savings();
+    assert_eq!(stats.eviction_savings_micro_usd, i128::MIN);
+}
+
+#[test]
+fn state_writes_snapshot_class_and_ms_telemetry() {
+    use eza::engine::{CacheConfig, GdsfPolicy};
+    use eza::lease::LeaseCoordinator;
+    use eza::state::{ServerState, StateConfig};
+    use std::time::Instant;
+    let now = Instant::now();
+    let cfg = StateConfig {
+        cache: CacheConfig {
+            max_entries: 4,
+            max_bytes: 1000,
+        },
+        ..Default::default()
+    };
+    let mut telemetry = ServerState::new(cfg, GdsfPolicy::new(), LeaseCoordinator::with_seed(0));
+    telemetry
+        .set(
+            Bytes::from_static(b"ms"),
+            Bytes::from_static(b"v"),
+            CostInput {
+                cost_ms: Some(25),
+                ..Default::default()
+            },
+            None,
+            now,
+        )
+        .unwrap();
+    assert_eq!(telemetry.cache().peek(b"ms").unwrap().supplied_ms, Some(25));
+    assert_eq!(telemetry.cache().peek(b"ms").unwrap().cost.micro_usd, 0);
+
+    let cfg = StateConfig {
+        ms_to_microusd: Some(7),
+        ..cfg
+    };
+    let mut converted = ServerState::new(cfg, GdsfPolicy::new(), LeaseCoordinator::with_seed(0));
+    converted
+        .set(
+            Bytes::from_static(b"ms"),
+            Bytes::from_static(b"v"),
+            CostInput {
+                cost_ms: Some(25),
+                ..Default::default()
+            },
+            None,
+            now,
+        )
+        .unwrap();
+    assert_eq!(converted.cache().peek(b"ms").unwrap().cost.micro_usd, 175);
+    converted.set_class("sql:lookup", 90).unwrap();
+    converted
+        .set(
+            Bytes::from_static(b"class"),
+            Bytes::from_static(b"v"),
+            CostInput {
+                class: Some("sql:lookup".into()),
+                cost_ms: Some(25),
+                ..Default::default()
+            },
+            None,
+            now,
+        )
+        .unwrap();
+    let old_priority = converted.cache().policy().priority(b"class");
+    converted.set_class("sql:lookup", 120).unwrap();
+    assert_eq!(converted.cache().peek(b"class").unwrap().cost.micro_usd, 90);
+    assert_eq!(converted.cache().policy().priority(b"class"), old_priority);
+}
