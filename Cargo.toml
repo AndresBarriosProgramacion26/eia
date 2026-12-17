@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/shayen71421/eza"
 description = "EZÃ economic in-memory cache"
+autobenches = false
 
 [dependencies]
 bytes = "1"
@@ -14,3 +15,14 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "eviction"
+harness = false
+
+[[bench]]
+name = "workloads"
+harness = false

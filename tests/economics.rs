@@ -223,3 +223,186 @@ fn state_writes_snapshot_class_and_ms_telemetry() {
     assert_eq!(converted.cache().peek(b"class").unwrap().cost.micro_usd, 90);
     assert_eq!(converted.cache().policy().priority(b"class"), old_priority);
 }
+
+#[test]
+fn stats_json_keeps_exact_integers_and_zero_denominators() {
+    use eza::economics::{CostStats, stats::current_json};
+    let empty = current_json(&CostStats::default(), "GDSF");
+    assert_eq!(empty["production"]["hit_ratio"], 0.0);
+    assert_eq!(empty["production"]["miss_ratio"], 0.0);
+    assert_eq!(empty["shadow_lru"]["hit_ratio"], 0.0);
+    assert_eq!(empty["savings_rate_pct"], 0.0);
+    let mut totals = CostStats {
+        production_hits: 1,
+        production_misses: 3,
+        production_cost_micro_usd: 1_000_001,
+        shadow_lru_cost_micro_usd: 2_000_003,
+        stampede_avoided_micro_usd: u128::MAX,
+        ..Default::default()
+    };
+    totals.refresh_savings();
+    let json = current_json(&totals, "LRU");
+    assert_eq!(json["production"]["hit_ratio"], 0.25);
+    assert_eq!(
+        json["production"]["estimated_cost_micro_usd"].to_string(),
+        "1000001"
+    );
+    assert_eq!(json["production"]["estimated_cost_usd"], "1.000001");
+    assert_eq!(json["eviction_savings_micro_usd"].to_string(), "1000002");
+    assert_eq!(json["eviction_savings_usd"], "1.000002");
+    assert_eq!(
+        json["stampede_avoided_micro_usd"].to_string(),
+        u128::MAX.to_string()
+    );
+    assert_eq!(
+        json["stampede_avoided_usd"],
+        format!("{}.{:06}", u128::MAX / 1_000_000, u128::MAX % 1_000_000)
+    );
+    assert_eq!(totals.eviction_savings_micro_usd, 1_000_002);
+}
+
+#[test]
+fn auto_cost_conversion_and_stampede_are_separate_from_eviction_savings() {
+    use eza::engine::{CacheConfig, GdsfPolicy};
+    use eza::lease::LeaseCoordinator;
+    use eza::state::{AcquireResult, ServerState, StateConfig};
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let cfg = StateConfig {
+        cache: CacheConfig {
+            max_entries: 3,
+            max_bytes: 1000,
+        },
+        ms_to_microusd: Some(3),
+        ..Default::default()
+    };
+    let mut state = ServerState::new(cfg, GdsfPolicy::new(), LeaseCoordinator::with_seed(0));
+    let token = match state
+        .acquire(Bytes::from_static(b"auto"), None, now)
+        .unwrap()
+    {
+        AcquireResult::Lease { token, .. } => token,
+        _ => panic!("expected lease"),
+    };
+    state
+        .acquire(Bytes::from_static(b"auto"), None, now)
+        .unwrap();
+    state
+        .commit(
+            Bytes::from_static(b"auto"),
+            token,
+            Bytes::from_static(b"v"),
+            CostInput::default(),
+            None,
+            now + Duration::from_millis(17),
+        )
+        .unwrap();
+    let entry = state.cache().peek(b"auto").unwrap();
+    assert_eq!(
+        (entry.cost.micro_usd, entry.observed_fill_ms),
+        (51, Some(17))
+    );
+    let stats = state.stats();
+    assert_eq!(
+        (
+            stats.production_cost_micro_usd,
+            stats.shadow_lru_cost_micro_usd
+        ),
+        (51, 51)
+    );
+    assert_eq!(stats.stampede_avoided_micro_usd, 51);
+    assert_eq!(stats.eviction_savings_micro_usd, 0);
+    state
+        .set(
+            Bytes::from_static(b"plain"),
+            Bytes::from_static(b"v"),
+            CostInput {
+                explicit_micro_usd: Some(100),
+                ..Default::default()
+            },
+            None,
+            now,
+        )
+        .unwrap();
+    assert_eq!(state.stats().production_cost_micro_usd, 51);
+}
+
+#[test]
+fn metrics_expose_negative_savings_as_gauge_and_reset_only_counters() {
+    use eza::engine::{CacheConfig, EvictionPolicy, GdsfPolicy};
+    use eza::lease::LeaseCoordinator;
+    use eza::server::DynState;
+    use eza::state::{ServerState, StateConfig};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+    let cfg = StateConfig {
+        cache: CacheConfig {
+            max_entries: 2,
+            max_bytes: 1000,
+        },
+        ..Default::default()
+    };
+    let policy: Box<dyn EvictionPolicy + Send> = Box::new(GdsfPolicy::new());
+    let shared: DynState = Arc::new(Mutex::new(ServerState::new(
+        cfg,
+        policy,
+        LeaseCoordinator::with_seed(0),
+    )));
+    let now = Instant::now();
+    {
+        let mut state = shared.lock().unwrap();
+        for (key, cost) in [("a", 100), ("b", 1)] {
+            state
+                .set(
+                    Bytes::from(key),
+                    Bytes::from_static(b"x"),
+                    CostInput {
+                        explicit_micro_usd: Some(cost),
+                        ..Default::default()
+                    },
+                    None,
+                    now,
+                )
+                .unwrap();
+        }
+        state.get(b"b", now);
+        state
+            .set(
+                Bytes::from_static(b"c"),
+                Bytes::from_static(b"x"),
+                CostInput {
+                    explicit_micro_usd: Some(200),
+                    ..Default::default()
+                },
+                None,
+                now,
+            )
+            .unwrap();
+        assert!(state.get(b"b", now).is_none());
+        state
+            .set(
+                Bytes::from_static(b"b"),
+                Bytes::from_static(b"x"),
+                CostInput {
+                    explicit_micro_usd: Some(9),
+                    ..Default::default()
+                },
+                None,
+                now,
+            )
+            .unwrap();
+        assert_eq!(state.stats().eviction_savings_micro_usd, -9);
+    }
+    let metrics = eza::metrics::render(&shared);
+    assert!(metrics.contains("# TYPE eza_eviction_savings_micro_usd gauge\n"));
+    assert!(metrics.contains("eza_eviction_savings_micro_usd -9\n"));
+    assert!(metrics.contains("eza_evictions_total 2\n"));
+    {
+        let mut state = shared.lock().unwrap();
+        state.reset_stats();
+        assert_eq!(state.cache().entry_count(), 2);
+    }
+    let reset = eza::metrics::render(&shared);
+    assert!(reset.contains("eza_evictions_total 0\n"));
+    assert!(reset.contains("eza_entries_current 2\n"));
+}

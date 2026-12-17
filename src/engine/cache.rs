@@ -66,6 +66,10 @@ impl<P: EvictionPolicy> Cache<P> {
     pub fn bytes_used(&self) -> usize {
         self.bytes_used
     }
+    pub fn reset_counters(&mut self) {
+        self.evictions = 0;
+        self.expirations = 0;
+    }
     pub fn evictions(&self) -> u64 {
         self.evictions
     }

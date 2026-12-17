@@ -1,0 +1,34 @@
+# EZÃ protocol
+
+EZÃ accepts RESP2 arrays of bulk or simple strings as commands. Command names and option flags are case-insensitive; key and value bytes are binary-safe. Replies are RESP2 simple strings (`+`), bulk strings (`$`), integers (`:`), arrays (`*`), null bulk strings (`$-1`), or `-ERR` errors. Fragmented requests and multiple pipelined requests on one connection are supported. Malformed framing receives `-ERR` and closes the connection. Array count is limited to 1,024, bulk length to 16 MiB, and nesting to 16.
+
+Only the commands below are implemented. `COST.*` and `CACHE.LEASE.*` are **EZÃ extensions**, not standard Redis commands.
+
+| Command | Reply | Notes |
+|---|---|---|
+| `PING [message]` | `+PONG` or bulk message | |
+| `GET key` | bulk value or null | Lazy expiration; updates Production and Shadow observations. |
+| `SET key val [EX sec \| PX ms] [CLASS name] [COST_MICROUSD n \| COST_MS n]` | `+OK` or `-ERR` | TTL must be positive. Unknown class, duplicate/conflicting options, and oversized entries fail before mutation. |
+| `DEL key [key ...]` | integer deleted Production keys | Invalidates leases and Shadow entries even for absent keys. |
+| `EXISTS key [key ...]` | integer count | Duplicate keys are counted separately when present. |
+| `EXPIRE key seconds` | integer 1 or 0 | `seconds <= 0` deletes immediately and invalidates a lease even if key absent. |
+| `TTL key` | integer seconds, `-1`, or `-2` | `-1` means no TTL; `-2` means missing or expired. Remaining seconds are rounded down. |
+| `FLUSHDB` | `+OK` | Clears Production, Shadow, active leases, and pending misses. |
+| `INFO` | bulk text | Includes EZÃ, policy, entry and memory summary. |
+| `COST.CLASS.SET name micro_usd` | `+OK` or `-ERR` | Sets a class for subsequent writes. |
+| `COST.CLASS.GET name` | bulk JSON or null | JSON contains `name` and `micro_usd`. |
+| `COST.CLASS.LIST` | bulk JSON array | Sorted by class name. |
+| `CACHE.LEASE.ACQUIRE key [timeout_ms]` | RESP2 array | `["HIT", value]`, `["LEASE", token, expires_ms]`, or `["WAIT", retry_ms]`. `expires_ms` is the granted timeout duration. |
+| `CACHE.LEASE.COMMIT key token val [EX sec \| PX ms] [CLASS name] [COST_MICROUSD n \| COST_MS n]` | `+OK` or `-ERR` | Exact unexpired token required. Observed fill latency is recorded on success. |
+| `CACHE.LEASE.RELEASE key token` | `+OK` or `-ERR` | Exact token required. |
+| `CACHE.LEASE.STATUS key` | RESP2 array | `["NONE"]` or `["ACTIVE", remaining_ms, coalesced_waits]`; never includes token. |
+| `COST.STATS` | bulk JSON | Live counters, costs, ratios, savings, and memory. |
+| `COST.STATS RESET` | `+OK` | Resets counters only; preserves entries, classes, active leases, and pending attribution. |
+| `COST.STATS CLASSES` | bulk JSON array | Class definitions with current entry and byte usage. |
+| `COST.STATS TOPKEYS [limit]` | bulk JSON array | Default 10; sorted by entry cost descending, then key ascending. |
+
+Costs are unsigned integer micro-USD. `COST_MS` is telemetry only unless `--ms-to-microusd` supplies a conversion rate. An explicit `COST_MICROUSD` overrides a class amount, while a named class must still exist. AUTO_COST is implicit for lease commits with no resolving cost input; it is observed fill latency, not pure compute time. Duplicate cost flags are rejected.
+
+`COST.STATS` returns exact integer `*_micro_usd` values alongside decimal USD strings. Ratios are computed for presentation and are `0.0` when their denominator is zero. `TOPKEYS` renders binary keys with lossy UTF-8 replacement in JSON; storage and RESP key matching remain binary-safe.
+
+The metrics listener accepts `GET /metrics` over HTTP/1.0 or HTTP/1.1 and returns Prometheus `text/plain; version=0.0.4`. Other paths return 404. Headers are limited to 8 KiB and 2 seconds; malformed or oversized headers return 400.

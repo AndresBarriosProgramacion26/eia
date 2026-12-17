@@ -1,10 +1,9 @@
 use super::Frame;
-use crate::economics::{CostInput, CostStats};
+use crate::economics::{CostInput, stats};
 use crate::engine::EvictionPolicy;
 use crate::lease::LeaseStatus;
 use crate::state::{AcquireResult, ServerState};
 use bytes::Bytes;
-use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 fn args(frame: Frame) -> Result<Vec<Bytes>, String> {
@@ -42,57 +41,6 @@ fn arity(args: &[Bytes], min: usize, max: usize) -> Result<(), String> {
 fn ok() -> Frame {
     Frame::simple("OK")
 }
-fn bulk_json(value: &Value) -> Frame {
-    Frame::bulk(value.to_string())
-}
-fn usd(value: u128) -> String {
-    format!("{}.{:06}", value / 1_000_000, value % 1_000_000)
-}
-fn signed_usd(value: i128) -> String {
-    if value < 0 {
-        format!("-{}", usd(value.unsigned_abs()))
-    } else {
-        usd(value as u128)
-    }
-}
-fn ratio(numerator: u64, denominator: u64) -> f64 {
-    if denominator == 0 {
-        0.0
-    } else {
-        numerator as f64 / denominator as f64
-    }
-}
-fn stats_json(stats: &CostStats, policy: &str) -> Value {
-    let prod_reads = stats
-        .production_hits
-        .saturating_add(stats.production_misses);
-    let shadow_reads = stats
-        .shadow_lru_hits
-        .saturating_add(stats.shadow_lru_misses);
-    let savings_rate = if stats.shadow_lru_cost_micro_usd == 0 {
-        0.0
-    } else {
-        stats.eviction_savings_micro_usd as f64 / stats.shadow_lru_cost_micro_usd as f64 * 100.0
-    };
-    json!({
-        "policy": policy,
-        "production": { "hits": stats.production_hits, "misses": stats.production_misses,
-            "hit_ratio": ratio(stats.production_hits, prod_reads), "miss_ratio": ratio(stats.production_misses, prod_reads),
-            "estimated_cost_micro_usd": stats.production_cost_micro_usd, "estimated_cost_usd": usd(stats.production_cost_micro_usd) },
-        "shadow_lru": { "hits": stats.shadow_lru_hits, "misses": stats.shadow_lru_misses,
-            "hit_ratio": ratio(stats.shadow_lru_hits, shadow_reads), "miss_ratio": ratio(stats.shadow_lru_misses, shadow_reads),
-            "estimated_cost_micro_usd": stats.shadow_lru_cost_micro_usd, "estimated_cost_usd": usd(stats.shadow_lru_cost_micro_usd) },
-        "eviction_savings_micro_usd": stats.eviction_savings_micro_usd,
-        "eviction_savings_usd": signed_usd(stats.eviction_savings_micro_usd),
-        "savings_rate_pct": savings_rate,
-        "stampede_avoided_micro_usd": stats.stampede_avoided_micro_usd,
-        "stampede_avoided_usd": usd(stats.stampede_avoided_micro_usd),
-        "coalesced_waits": stats.coalesced_waits,
-        "memory_bytes": stats.production_bytes,
-        "shadow_metadata_bytes": stats.shadow_metadata_bytes
-    })
-}
-
 fn write_options(args: &[Bytes], start: usize) -> Result<(Option<Duration>, CostInput), String> {
     let mut ttl = None;
     let mut cost = CostInput::default();
@@ -256,19 +204,13 @@ fn execute<P: EvictionPolicy>(
             arity(a, 2, 2)?;
             let name = text_arg(&a[1])?;
             Ok(match state.classes().get(name) {
-                Ok(class) => bulk_json(&json!({"name":class.name,"micro_usd":class.micro_usd})),
+                Ok(class) => Frame::bulk(stats::class_json(class).to_string()),
                 Err(_) => Frame::Bulk(None),
             })
         }
         "COST.CLASS.LIST" => {
             arity(a, 1, 1)?;
-            let values: Vec<_> = state
-                .classes()
-                .list()
-                .iter()
-                .map(|c| json!({"name":c.name,"micro_usd":c.micro_usd}))
-                .collect();
-            Ok(bulk_json(&json!(values)))
+            Ok(Frame::bulk(stats::class_list_json(state).to_string()))
         }
         "CACHE.LEASE.ACQUIRE" => {
             arity(a, 2, 3)?;
@@ -327,17 +269,15 @@ fn execute<P: EvictionPolicy>(
             })
         }
         "COST.STATS" => match a.len() {
-            1 => Ok(bulk_json(&stats_json(&state.stats(), policy))),
+            1 => Ok(Frame::bulk(
+                stats::current_json(&state.stats(), policy).to_string(),
+            )),
             2 if a[1].eq_ignore_ascii_case(b"RESET") => {
-                state.reset_stats();
+                stats::reset(state);
                 Ok(ok())
             }
             2 if a[1].eq_ignore_ascii_case(b"CLASSES") => {
-                let classes:Vec<_>=state.classes().list().iter().map(|class| {
-                        let entries:Vec<_>=state.cache().entries().filter(|e|e.class.as_deref()==Some(class.name.as_str())).collect();
-                        json!({"name":class.name,"micro_usd":class.micro_usd,"entries_current":entries.len(),"bytes_current":entries.iter().map(|e|e.accounted_size_bytes).sum::<usize>()})
-                    }).collect();
-                Ok(bulk_json(&json!(classes)))
+                Ok(Frame::bulk(stats::classes_json(state).to_string()))
             }
             2 | 3 if a[1].eq_ignore_ascii_case(b"TOPKEYS") => {
                 let limit = if a.len() == 3 {
@@ -345,15 +285,7 @@ fn execute<P: EvictionPolicy>(
                 } else {
                     10
                 };
-                let mut entries: Vec<_> = state.cache().entries().collect();
-                entries.sort_by(|x, y| {
-                    y.cost
-                        .micro_usd
-                        .cmp(&x.cost.micro_usd)
-                        .then_with(|| x.key.cmp(&y.key))
-                });
-                let values:Vec<_>=entries.into_iter().take(limit).map(|e|json!({"key":String::from_utf8_lossy(&e.key),"cost_micro_usd":e.cost.micro_usd,"class":e.class,"accounted_size_bytes":e.accounted_size_bytes})).collect();
-                Ok(bulk_json(&json!(values)))
+                Ok(Frame::bulk(stats::topkeys_json(state, limit).to_string()))
             }
             _ => Err("ERR invalid COST.STATS subcommand".into()),
         },

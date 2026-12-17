@@ -29,7 +29,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         LeaseCoordinator::new()?,
     )));
     let listener = TcpListener::bind((cli.host.as_str(), cli.port)).await?;
+    let metrics_listener = TcpListener::bind((cli.host.as_str(), cli.metrics_port)).await?;
     tracing::info!(address = %listener.local_addr()?, "EZÃ listening");
-    run(listener, state, name.to_owned()).await?;
+    tracing::info!(address = %metrics_listener.local_addr()?, "EZÃ metrics listening");
+    tokio::try_join!(
+        run(listener, Arc::clone(&state), name.to_owned()),
+        eza::metrics::run(metrics_listener, state)
+    )?;
     Ok(())
 }

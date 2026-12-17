@@ -117,6 +117,7 @@ impl<P: EvictionPolicy> ServerState<P> {
     }
     pub fn reset_stats(&mut self) {
         self.stats = CostStats::default();
+        self.cache.reset_counters();
     }
     pub fn set_class(&mut self, name: impl Into<String>, micro_usd: u64) -> Result<(), CostError> {
         self.classes.set(name, micro_usd)

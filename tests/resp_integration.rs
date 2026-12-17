@@ -512,3 +512,133 @@ async fn tokio_runtime_sweeps_expired_keys_leases_and_get_only_pending() {
     .await
     .expect("runtime sweep timeout");
 }
+
+async fn http(addr: SocketAddr, request: &[u8]) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request).await.unwrap();
+    let mut response = Vec::new();
+    let result = timeout(Duration::from_secs(3), stream.read_to_end(&mut response))
+        .await
+        .unwrap();
+    if let Err(error) = result {
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+        assert!(!response.is_empty(), "connection reset before HTTP reply");
+    }
+    String::from_utf8(response).unwrap()
+}
+
+#[tokio::test]
+async fn metrics_endpoint_status_content_type_values_and_404() {
+    let server = start(3, 1000).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = Arc::clone(&server.state);
+    let metrics = tokio::spawn(async move {
+        eza::metrics::run(listener, state).await.unwrap();
+    });
+    let mut c = Client::connect(server.addr).await;
+    assert_eq!(c.call(&["GET", "k"]).await, Frame::Bulk(None));
+    let token = token(c.call(&["CACHE.LEASE.ACQUIRE", "k"]).await);
+    c.call(&["CACHE.LEASE.ACQUIRE", "k"]).await;
+    c.call(&[
+        "CACHE.LEASE.COMMIT",
+        "k",
+        &token.to_string(),
+        "v",
+        "COST_MICROUSD",
+        "7",
+    ])
+    .await;
+    let response = http(addr, b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(response.contains("Content-Type: text/plain; version=0.0.4\r\n"));
+    let body = response.split("\r\n\r\n").nth(1).unwrap();
+    let names = [
+        "eza_production_hits_total",
+        "eza_production_misses_total",
+        "eza_shadow_lru_hits_total",
+        "eza_shadow_lru_misses_total",
+        "eza_production_cost_micro_usd_total",
+        "eza_shadow_lru_cost_micro_usd_total",
+        "eza_eviction_savings_micro_usd",
+        "eza_stampede_avoided_micro_usd_total",
+        "eza_coalesced_waits_total",
+        "eza_evictions_total",
+        "eza_expirations_total",
+        "eza_entries_current",
+        "eza_memory_bytes_current",
+        "eza_shadow_metadata_bytes_current",
+        "eza_active_leases_current",
+    ];
+    for name in names {
+        assert!(body.contains(&format!("{name} ")), "missing {name}");
+    }
+    assert!(body.contains("# TYPE eza_eviction_savings_micro_usd gauge\n"));
+    assert!(body.contains("eza_production_misses_total 2\n"));
+    assert!(body.contains("eza_production_cost_micro_usd_total 7\n"));
+    assert!(body.contains("eza_stampede_avoided_micro_usd_total 7\n"));
+    assert!(body.contains("eza_coalesced_waits_total 1\n"));
+    assert!(body.contains("eza_entries_current 1\n"));
+    assert!(body.contains("eza_memory_bytes_current 66\n"));
+    assert!(body.contains("eza_active_leases_current 0\n"));
+    assert!(
+        http(addr, b"GET /other HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .starts_with("HTTP/1.1 404 Not Found")
+    );
+    let oversized = format!("GET /metrics HTTP/1.1\r\nX: {}\r\n\r\n", "x".repeat(9000));
+    assert!(
+        http(addr, oversized.as_bytes())
+            .await
+            .starts_with("HTTP/1.1 400 Bad Request")
+    );
+    metrics.abort();
+}
+
+#[tokio::test]
+async fn stats_reset_preserves_entries_classes_leases_and_topkeys_sorting() {
+    let server = start(20, 4000).await;
+    let mut c = Client::connect(server.addr).await;
+    let empty = json(c.call(&["COST.STATS"]).await);
+    assert_eq!(empty["production"]["hit_ratio"], 0.0);
+    assert_eq!(empty["savings_rate_pct"], 0.0);
+    c.call(&["COST.CLASS.SET", "class", "10"]).await;
+    for n in 0..12 {
+        c.call(&[
+            "SET",
+            &format!("key{n:02}"),
+            "v",
+            "COST_MICROUSD",
+            &n.to_string(),
+        ])
+        .await;
+    }
+    let default = json(c.call(&["COST.STATS", "TOPKEYS"]).await);
+    assert_eq!(default.as_array().unwrap().len(), 10);
+    assert_eq!(default[0]["cost_micro_usd"], 11);
+    assert_eq!(default[9]["cost_micro_usd"], 2);
+    let top = json(c.call(&["COST.STATS", "TOPKEYS", "2"]).await);
+    assert_eq!(top.as_array().unwrap().len(), 2);
+    assert_eq!(top[1]["cost_micro_usd"], 10);
+    let lease = token(c.call(&["CACHE.LEASE.ACQUIRE", "pending"]).await);
+    c.call(&["GET", "key11"]).await;
+    assert_eq!(c.call(&["COST.STATS", "RESET"]).await, Frame::simple("OK"));
+    assert_eq!(json(c.call(&["COST.STATS"]).await)["production"]["hits"], 0);
+    assert_eq!(c.call(&["GET", "key11"]).await, b("v"));
+    assert_eq!(
+        json(c.call(&["COST.CLASS.GET", "class"]).await)["micro_usd"],
+        10
+    );
+    assert!(
+        matches!(c.call(&["CACHE.LEASE.STATUS","pending"]).await,Frame::Array(ref v) if v[0]==b("ACTIVE"))
+    );
+    assert_eq!(
+        c.call(&["CACHE.LEASE.COMMIT", "pending", &lease.to_string(), "v"])
+            .await,
+        Frame::simple("OK")
+    );
+    assert_eq!(
+        json(c.call(&["COST.STATS", "CLASSES"]).await)[0]["name"],
+        "class"
+    );
+}

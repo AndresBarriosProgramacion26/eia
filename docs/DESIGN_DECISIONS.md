@@ -1,17 +1,13 @@
-# EZÃ design decisions (Phases 1–2)
+# EZÃ design decisions
 
-The cache owns byte values and capacity accounting; eviction policies own indexes only. `put` validates admission before replacing any existing entry and returns evicted entries directly. Sequence IDs use checked `u128` increments; exhaustion rejects writes and does not wrap.
+- **Single atomic boundary.** One `Arc<std::sync::Mutex<ServerState<_>>>` covers cache, policy, Shadow LRU, leases, pending misses, classes, and accounting. Synchronous dispatch finishes before socket writes or any `.await`. This favors correctness and clear fencing semantics over maximum multicore write throughput.
+- **Logical sizing.** The engine computes key + value + 64 bytes; the 64-byte `ENTRY_OVERHEAD` is an estimate, not allocator RSS. GDSF consumes that already accounted size without adding overhead again. Shadow metadata is reported separately from logical cache capacity.
+- **Checked fencing.** Lease tokens use one global `u64` counter with checked epoch-millisecond seed and checked increments. Exhaustion rejects new leases. There are no permanent per-key token tombstones, so memory does not grow with historical keys.
+- **WAIT replies.** A competing acquisition receives a retry interval. The server maintains no blocking wait queue. Repeated retries can increment `coalesced_waits` more than once for one client.
+- **Snapshot cost classes.** Updating a class does not mutate cached entries or GDSF priorities. Financial values stay integer micro-USD; any millisecond conversion needs an explicit rate. Observed fill latency includes network and scheduling delay.
+- **Bounded attribution.** Pending misses are limited by `max_entries` (minimum one), oldest entries drop when full, and expiration prevents late charges. The 100 ms Tokio sweep plus lazy key expiration keeps caches and leases bounded.
+- **RESP2 and HTTP scope.** RESP2 framing is bounded by array count, bulk size, and nesting. Bad frames receive `-ERR` and a closed connection. Metrics use a small Tokio HTTP listener with bounded headers instead of axum or hyper.
+- **ASCII identifiers.** The display name is EZÃ; Cargo package, Rust crate, and Prometheus metrics use ASCII `eza`, because those identifier formats require it.
+- **Measured benchmark scope.** Direct-cache baselines compare LRU and GDSF under identical traces. The full-state variant measures Shadow LRU plus accounting overhead, which is explicitly labeled in benchmark results.
 
-The 64-byte entry overhead is a logical accounting estimate, not allocator RSS. It is counted once by the engine and supplied unchanged to GDSF. Cost classes use write-time snapshots: class updates do not retroactively alter cached cost or policy order. `initial_freq` is either 0 or 1, defaulting to 1.
-
-A later batch will wrap cache and related state in a single mutex for atomic lease and shadow operations. This batch provides storage, eviction, cost resolution, and class registry only. The crate name `eza` is ASCII while the product name is EZÃ.
-
-## Batch B
-
-`ServerState` groups production storage, Shadow LRU, class registry, lease coordinator, pending misses, and counters. Callers share one `Arc<Mutex<ServerState<_>>>`; methods are synchronous so no guard crosses an await. The sweep worker briefly locks state on an interval and stops when dropped.
-
-Shadow stores no value bytes. Its metadata estimate is reported separately from logical cache capacity. Pending attribution uses a bounded map with oldest-entry removal when full; expiration and lease release clear the relevant record. The single global token counter is seeded from checked Unix epoch milliseconds and uses checked increments. It has no per-key tombstones and fails closed on exhaustion. WAIT replies avoid blocking queues. Direct writes validate before invalidating a lease; memory eviction and TTL expiration do not invalidate unrelated leases.
-
-## Batch C
-
-The RESP2 parser bounds array length (1024), bulk length (16 MiB), and nesting (16). It processes partial and pipelined frames incrementally; malformed frames receive `-ERR` and the connection closes. The command dispatcher uses `ServerState` methods and does not access eviction indexes. The Tokio listener runs a 100 ms expiration sweep alongside connection acceptance. Each command locks shared state only for synchronous dispatch and writes the response after releasing the guard. The `--metrics-port` CLI flag is accepted for the Phase 6 listener.
+Deferred v2 ideas in the specification include io_uring, NUMA pinning, hugepages, WASM, replication, distributed clustering, WAL, persistence, Lua scripting, full Redis compatibility, machine-learning eviction, and complex admission. None are implemented here.
