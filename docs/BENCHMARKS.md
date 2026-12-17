@@ -189,7 +189,25 @@ Each phase row is a delta from the same uninterrupted 150,000-operation run; mem
 
 The adaptive controller switched to GDSF-f1 in the mixed-cost middle phase and back to LRU in the final shifting phase. Its total phase-change estimated cost (50,162,650 µUSD) was lower than static GDSF-f1 (51,715,450 µUSD) and LRU (103,810,250 µUSD), but it did **not** match an oracle's best policy in every phase. In the final shifting phase it incurred 1,175,100 µUSD versus static LRU's 1,063,200 µUSD (10.5% more). On the standalone LLM run it incurred 79,929,400 µUSD versus static GDSF-f1's 78,183,300 µUSD (2.2% more). On the standalone shifting run it incurred 2,127,800 µUSD versus LRU's 2,122,300 µUSD (0.26% more). The standalone size/cost run likewise favored GDSF-f1 (404,669,637 µUSD) over Adaptive (405,659,533 µUSD).
 
-The adaptive path also costs CPU and metadata. In this single run it took 253.98 ms versus 63.21 ms for direct GDSF-f1 on LLM; 277.77 ms versus 51.69 ms for direct LRU on shifting; and 882.62 ms versus 98.91 ms for direct LRU on phase change. Those gaps include Shadow LRU and all `ServerState` accounting, as well as the three candidate indexes and controller. Adaptive held roughly 72–74 KiB of standard Shadow LRU metadata plus 288–294 KiB of candidate metadata in these end snapshots. These figures estimate logical metadata, not RSS. No network or external recomputation was measured.
+The adaptive path also costs CPU and metadata. The single-run table above recorded 253.98 ms versus 63.21 ms for direct GDSF-f1 on LLM; 277.77 ms versus 51.69 ms for direct LRU on shifting; and 882.62 ms versus 98.91 ms for direct LRU on phase change. The last figure was high relative to the five-run check below. The timings include Shadow LRU and all `ServerState` accounting, as well as the three candidate indexes and controller. Adaptive held roughly 72–74 KiB of standard Shadow LRU metadata plus 288–294 KiB of **separate, additive** candidate metadata in these end snapshots. Combined, those estimates were 8.55–8.76% of a 4 MiB logical budget, outside production's capacity accounting. They are not allocator RSS. No network or external recomputation was measured.
+
+### Five-run release timing check
+
+Executed `cargo bench --bench workloads -- --realistic` five consecutive times and selected the LLM, shifting, and phase-change rows for LRU, GDSF-f1, and Adaptive. Each invocation replays all realistic variants; trace generation occurs before each row's elapsed timer starts. These are **single-trace wall times**, not Criterion estimates. Economics and switch counts were identical across the five runs. Median, minimum, and maximum use the five measured `elapsed_ns` values; µs/op divides each statistic by 100,000 or 150,000 operations. The host and toolchain are listed at the top of this document.
+
+| Trace | Policy | Median ms | Min ms | Max ms | µs/op median [min, max] |
+|---|---|---:|---:|---:|---:|
+| LLM 100k | LRU | 60.656 | 57.930 | 85.396 | 0.607 [0.579, 0.854] |
+| LLM 100k | GDSF-f1 | 64.095 | 57.280 | 66.725 | 0.641 [0.573, 0.667] |
+| LLM 100k | Adaptive | 247.284 | 230.934 | 417.386 | 2.473 [2.309, 4.174] |
+| Shifting 100k | LRU | 55.221 | 50.604 | 113.758 | 0.552 [0.506, 1.138] |
+| Shifting 100k | GDSF-f1 | 63.624 | 63.022 | 98.345 | 0.636 [0.630, 0.983] |
+| Shifting 100k | Adaptive | 367.212 | 200.100 | 392.807 | 3.672 [2.001, 3.928] |
+| Phase change 150k | LRU | 140.213 | 84.675 | 194.393 | 0.935 [0.565, 1.296] |
+| Phase change 150k | GDSF-f1 | 122.369 | 113.894 | 199.766 | 0.816 [0.759, 1.332] |
+| Phase change 150k | Adaptive | 323.896 | 309.239 | 642.510 | 2.159 [2.062, 4.283] |
+
+The earlier 882.62 ms phase-change Adaptive run was above all five repeats. In this sample, its **median per-op time was lower** than both 100k Adaptive medians. The three 50k phases within the five repeats had Adaptive median times of 112.604, 111.367, and 103.888 ms, respectively (2.252, 2.227, and 2.078 µs/op). The controller made four switches in each phase-change run: two in the first phase, one in the LLM phase, and one in the final shift. The phase timings do not show a sustained slowdown around those switches. This evidence points to run-to-run timing variation as the explanation for the earlier 5.88 µs/op figure; it does not isolate the CPU cost of re-indexing, tree operations, or other contributors. Adaptive remains slower than direct LRU and GDSF-f1 in the five-run sample.
 
 ### Realistic-capacity Criterion timings
 

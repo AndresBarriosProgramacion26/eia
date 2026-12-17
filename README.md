@@ -1,35 +1,53 @@
 # EIA
 
+[![CI](https://github.com/shayen71421/eia/actions/workflows/ci.yml/badge.svg)](https://github.com/shayen71421/eia/actions/workflows/ci.yml)
+
 **The cache that optimizes your bill, not your hit rate.**
 
 EIA is a RESP2-compatible in-memory cache implementing the [documented command subset](docs/PROTOCOL.md). It combines four primitives inside one server:
-
-EIA does not claim to invent economic caching, GDSF, single-flight, or shadow caching. Its contribution is bringing cost-aware eviction, server-side leases with fencing tokens, Shadow LRU counterfactual savings, and Prometheus observability into one Rust RESP2 server.
 
 - **Cost-aware GDSF eviction** ranks entries by integer micro-USD recomputation cost, accounted size, and access frequency. Named cost classes use write-time snapshots.
 - **Native single-flight leases** (`CACHE.LEASE.*`) use globally increasing fencing tokens. `DEL`, direct `SET`, `EXPIRE <= 0`, and `FLUSHDB` invalidate active leases.
 - **Metadata-only Shadow LRU** simulates conventional LRU under the same logical capacity limits. Its counterfactual eviction savings are separate from stampede avoidance.
 - **Built-in observability** exposes `COST.STATS*` JSON replies and Prometheus metrics at `/metrics` with the `eia_` prefix.
 
+EIA does not claim to invent economic caching, GDSF, single-flight, or shadow caching. Its contribution is bringing cost-aware eviction, server-side leases with fencing tokens, Shadow LRU counterfactual savings, and Prometheus observability into one Rust RESP2 server.
+
 The opt-in `--eviction-policy adaptive` mode runs metadata-only LRU, LFU, and GDSF-f1 competitors under the same limits. Every 2,000 reads by default, it compares their known-cost estimates with the observed active-policy cost and switches only when an alternative clears the configured gain and cooldown gates. A switch re-indexes resident entries without dropping values, costs, frequencies, or TTLs. This is a heuristic inspired by adaptive caching research, not an optimal-policy guarantee.
+
+```mermaid
+flowchart LR
+    client[RESP2 client] --> connection[server::connection + protocol::parser]
+    connection --> state
+    sweep[server::runtime periodic sweep] --> state
+    metrics[metrics::prometheus /metrics listener] --> state
+    subgraph state[Single Mutex state::ServerState]
+        engine[engine::Cache + active EvictionPolicy]
+        leases[lease::LeaseCoordinator]
+        shadows[shadow::ShadowLru + state::AdaptiveController]
+        classes[economics::CostClasses + CostStats]
+    end
+```
 
 ## Larger-capacity results
 
-These are **single-run, deterministic** in-process traces with 1,000 entries and a 4 MiB logical byte cap. Policy columns share the same inputs. Adaptive includes the full Shadow LRU and accounting path, so its runtime measures more than the policy controller alone. See [methodology and complete tables](docs/BENCHMARKS.md).
+These are deterministic in-process traces with 1,000 entries and a 4 MiB logical byte cap. Policy columns share the same inputs. Economic counts come from the reproducible trace; elapsed times are medians of five release runs. Adaptive includes the full Shadow LRU and accounting path, so its runtime measures more than the policy controller alone. See [methodology, timing ranges, and complete tables](docs/BENCHMARKS.md).
 
-| Workload | Policy | Hits / misses | Hit rate | Est. recomputation cost (µUSD) | Evictions | Shadow / adaptive metadata | Elapsed |
+| Workload | Policy | Hits / misses | Hit rate | Est. recomputation cost | Evictions | Shadow / adaptive metadata | Median elapsed |
 |---|---|---:|---:|---:|---:|---:|---:|
-| LLM mixed-cost, 100k | LRU | 73,683 / 26,317 | 73.68% | 192,145,150 | 25,317 | 0 / 0 B | 68.50 ms |
-| LLM mixed-cost, 100k | GDSF-f1 | 72,203 / 27,797 | 72.20% | 78,183,300 | 26,797 | 0 / 0 B | 63.21 ms |
-| LLM mixed-cost, 100k | Adaptive | 72,246 / 27,754 | 72.25% | 79,929,400 | 26,754 | 71,580 / 287,051 B | 253.98 ms |
-| Shifting uniform-cost, 100k | LRU | 78,777 / 21,223 | 78.78% | 2,122,300 | 20,223 | 0 / 0 B | 51.69 ms |
-| Shifting uniform-cost, 100k | GDSF-f1 | 70,782 / 29,218 | 70.78% | 2,921,800 | 28,218 | 0 / 0 B | 65.85 ms |
-| Shifting uniform-cost, 100k | Adaptive | 78,722 / 21,278 | 78.72% | 2,127,800 | 20,278 | 73,901 / 293,679 B | 277.77 ms |
-| Shift → LLM → shift, 150k | LRU | 115,350 / 34,650 | 76.90% | 103,810,250 | 33,650 | 0 / 0 B | 98.91 ms |
-| Shift → LLM → shift, 150k | GDSF-f1 | 85,078 / 64,922 | 56.72% | 51,715,450 | 63,922 | 0 / 0 B | 142.28 ms |
-| Shift → LLM → shift, 150k | Adaptive | 114,552 / 35,448 | 76.37% | 50,162,650 | 34,448 | 73,882 / 291,827 B | 882.62 ms |
+| LLM mixed-cost, 100k | LRU | 73,683 / 26,317 | 73.68% | $192.145150 (`192,145,150` µUSD) | 25,317 | 0 / 0 B | 60.66 ms |
+| LLM mixed-cost, 100k | GDSF-f1 | 72,203 / 27,797 | 72.20% | $78.183300 (`78,183,300` µUSD) | 26,797 | 0 / 0 B | 64.10 ms |
+| LLM mixed-cost, 100k | Adaptive | 72,246 / 27,754 | 72.25% | $79.929400 (`79,929,400` µUSD) | 26,754 | 71,580 / 287,051 B | 247.28 ms |
+| Shifting uniform-cost, 100k | LRU | 78,777 / 21,223 | 78.78% | $2.122300 (`2,122,300` µUSD) | 20,223 | 0 / 0 B | 55.22 ms |
+| Shifting uniform-cost, 100k | GDSF-f1 | 70,782 / 29,218 | 70.78% | $2.921800 (`2,921,800` µUSD) | 28,218 | 0 / 0 B | 63.62 ms |
+| Shifting uniform-cost, 100k | Adaptive | 78,722 / 21,278 | 78.72% | $2.127800 (`2,127,800` µUSD) | 20,278 | 73,901 / 293,679 B | 367.21 ms |
+| Shift → LLM → shift, 150k | LRU | 115,350 / 34,650 | 76.90% | $103.810250 (`103,810,250` µUSD) | 33,650 | 0 / 0 B | 140.21 ms |
+| Shift → LLM → shift, 150k | GDSF-f1 | 85,078 / 64,922 | 56.72% | $51.715450 (`51,715,450` µUSD) | 63,922 | 0 / 0 B | 122.37 ms |
+| Shift → LLM → shift, 150k | Adaptive | 114,552 / 35,448 | 76.37% | $50.162650 (`50,162,650` µUSD) | 34,448 | 73,882 / 291,827 B | 323.90 ms |
 
-Adaptive switched to GDSF-f1 in the expensive middle phase and back to LRU in the final shift. It still trailed LRU on that final phase by 10.5% estimated cost, and trailed static GDSF-f1 on the standalone LLM case by 2.2%. The full adaptive path took substantially more CPU time and metadata than the direct-cache baselines in this run.
+**Headline economics:** On the 100k LLM trace, GDSF-f1 cut estimated recomputation cost by **59.31%** versus LRU despite a **1.48 percentage-point lower** hit rate. Across the 150k shift → LLM → shift trace, Adaptive cost **51.68% less than static LRU** and **3.00% less than static GDSF-f1**. Its 76.37% hit rate was 0.53 points below LRU and 19.65 points above GDSF-f1. In the final shift, Adaptive recovered to 76.50% hits while static GDSF-f1 fell to 26.90%.
+
+Adaptive switched to GDSF-f1 in the expensive middle phase and back to LRU in the final shift. It still trailed LRU on that final phase by 10.5% estimated cost, and trailed static GDSF-f1 on the standalone LLM case by 2.2%. Its full-state path used more CPU time and metadata than the direct-cache baselines. **The two metadata figures are separate and additive:** the first is the original Shadow LRU estimate; the second covers three adaptive candidate indexes plus bounded pending records and excludes the first. Together they are about **8.55–8.76% of 4 MiB** in these snapshots, outside the production cache limit. Both are logical estimates, not allocator RSS.
 
 ## Why hit rate can mislead
 
@@ -55,7 +73,8 @@ Shadow savings are **estimated counterfactuals, not realized cash savings**. `co
 Rust stable with edition 2024 support is required.
 
 ```sh
-git clone git@github.com:shayen71421/eia.git
+git clone https://github.com/shayen71421/eia.git
+
 cd eia
 cargo build --release
 cargo test
@@ -89,7 +108,7 @@ Replace `TOKEN_FROM_ACQUIRE` with that integer before running the command. A com
 
 ## Further reading
 
-[Architecture](docs/ARCHITECTURE.md) · [Cost model](docs/COST_MODEL.md) · [Benchmarks](docs/BENCHMARKS.md) · [Design decisions](docs/DESIGN_DECISIONS.md) · [Specification](SPEC.md)
+[Architecture](docs/ARCHITECTURE.md) · [Cost model](docs/COST_MODEL.md) · [Benchmarks](docs/BENCHMARKS.md) · [Design decisions](docs/DESIGN_DECISIONS.md) · [Contributing](CONTRIBUTING.md) · [Specification](SPEC.md)
 
 ## Prior art
 
