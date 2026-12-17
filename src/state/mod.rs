@@ -178,8 +178,12 @@ impl<P: EvictionPolicy> ServerState<P> {
         }
         self.stats.refresh_savings();
     }
-    fn charge_fill(&mut self, key: &[u8], cost: u64) {
-        if let Some(pending) = self.pending.remove(key) {
+    fn charge_fill(&mut self, key: &[u8], cost: u64, now: Instant) {
+        if let Some(pending) = self
+            .pending
+            .remove(key)
+            .filter(|pending| now < pending.expires_at)
+        {
             self.stats.production_cost_micro_usd = self
                 .stats
                 .production_cost_micro_usd
@@ -239,7 +243,7 @@ impl<P: EvictionPolicy> ServerState<P> {
             now,
         )?;
         self.shadow.insert(key.clone(), &value, expires_at, now)?;
-        self.charge_fill(&key, resolution.cost.micro_usd);
+        self.charge_fill(&key, resolution.cost.micro_usd, now);
         Ok(evicted)
     }
     /// Direct write invalidates a lease only after all input validation succeeds.
@@ -338,6 +342,12 @@ impl<P: EvictionPolicy> ServerState<P> {
         self.leases.invalidate(key);
         self.pending.remove(key);
         deleted
+    }
+    pub fn exists(&mut self, key: &[u8], now: Instant) -> bool {
+        self.cache.exists(key, now)
+    }
+    pub fn ttl(&mut self, key: &[u8], now: Instant) -> Option<Option<Duration>> {
+        self.cache.ttl(key, now)
     }
     pub fn expire(&mut self, key: &[u8], seconds: i64, now: Instant) -> Result<bool, StateError> {
         if seconds <= 0 {

@@ -185,3 +185,56 @@ fn shadow_ttl_and_lru_replay_match_standalone_lru() {
     assert_eq!(shadow.sweep_expired(now + Duration::from_secs(2)), 1);
     assert!(!shadow.contains(b"e"));
 }
+
+#[test]
+fn get_only_misses_remain_bounded_and_expire_without_a_fill() {
+    let now = Instant::now();
+    let mut s = state(2);
+    for key in ["one", "two", "three", "four"] {
+        assert!(s.get(key.as_bytes(), now).is_none());
+    }
+    assert_eq!(s.pending_count(), 2);
+    assert_eq!(s.stats().production_misses, 4);
+    assert_eq!(s.stats().production_cost_micro_usd, 0);
+    s.sweep_expired(now + Duration::from_secs(31));
+    assert_eq!(s.pending_count(), 0);
+    assert_eq!(
+        (
+            s.stats().production_cost_micro_usd,
+            s.stats().shadow_lru_cost_micro_usd
+        ),
+        (0, 0)
+    );
+}
+
+#[test]
+fn direct_set_without_pending_preserves_counters_and_expire_zero_removes_shadow() {
+    let now = Instant::now();
+    let mut s = state(2);
+    set(&mut s, "plain", 42, now);
+    assert_eq!(
+        (
+            s.stats().production_hits,
+            s.stats().production_misses,
+            s.stats().shadow_lru_hits,
+            s.stats().shadow_lru_misses
+        ),
+        (0, 0, 0, 0)
+    );
+    assert!(s.shadow().contains(b"plain"));
+    assert!(s.expire(b"plain", 0, now).unwrap());
+    assert!(!s.shadow().contains(b"plain"));
+    assert_eq!(s.shadow().metadata_bytes(), 0);
+}
+
+#[test]
+fn late_fill_does_not_charge_expired_pending_miss() {
+    let now = Instant::now();
+    let mut s = state(2);
+    s.get(b"late", now);
+    set(&mut s, "other", 1, now);
+    set(&mut s, "late", 10, now + Duration::from_secs(31));
+    assert_eq!(s.stats().production_cost_micro_usd, 0);
+    assert_eq!(s.stats().shadow_lru_cost_micro_usd, 0);
+    assert_eq!(s.pending_count(), 0);
+}

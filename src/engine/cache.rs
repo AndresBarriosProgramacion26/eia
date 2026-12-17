@@ -3,7 +3,7 @@ use super::{AdmissionError, CacheConfig, Entry, EvictionPolicy};
 use crate::economics::Cost;
 use bytes::Bytes;
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default)]
 pub struct PutOptions {
@@ -71,6 +71,9 @@ impl<P: EvictionPolicy> Cache<P> {
     }
     pub fn expirations(&self) -> u64 {
         self.expirations
+    }
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.values()
     }
     pub fn peek(&self, key: &[u8]) -> Option<&Entry> {
         self.entries.get(key)
@@ -189,6 +192,15 @@ impl<P: EvictionPolicy> Cache<P> {
         } else {
             self.remove_internal(key, RemovalReason::Delete)
         }
+    }
+
+    pub fn ttl(&mut self, key: &[u8], now: Instant) -> Option<Option<Duration>> {
+        if self.expire_key(key, now) {
+            return None;
+        }
+        self.entries
+            .get(key)
+            .map(|entry| entry.expires_at.map(|at| at.saturating_duration_since(now)))
     }
 
     pub fn set_expiration(&mut self, key: &[u8], now: Instant, expires_at: Instant) -> bool {

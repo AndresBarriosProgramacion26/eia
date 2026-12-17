@@ -1,0 +1,51 @@
+use crate::engine::CacheConfig;
+use crate::state::StateConfig;
+use clap::{Parser, ValueEnum};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PolicyChoice {
+    Gdsf,
+    Lru,
+}
+
+#[derive(Debug, Parser)]
+#[command(name = "EZÃ", about = "EZÃ economic cache server")]
+pub struct Cli {
+    #[arg(long, default_value = "127.0.0.1")]
+    pub host: String,
+    #[arg(long, default_value_t = 6379)]
+    pub port: u16,
+    /// Reserved for the Phase 6 metrics listener.
+    #[arg(long, default_value_t = 9090)]
+    pub metrics_port: u16,
+    #[arg(long, default_value_t = 100_000)]
+    pub max_entries: usize,
+    #[arg(long, default_value_t = 67_108_864)]
+    pub max_bytes: usize,
+    #[arg(long, value_enum, default_value_t = PolicyChoice::Gdsf)]
+    pub eviction_policy: PolicyChoice,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=1), default_value_t = 1)]
+    pub initial_freq: u32,
+    #[arg(long)]
+    pub ms_to_microusd: Option<u64>,
+    #[arg(long, default_value_t = 5000)]
+    pub default_lease_timeout_ms: u64,
+    #[arg(long, default_value_t = 50)]
+    pub wait_retry_ms: u64,
+}
+
+impl Cli {
+    pub fn state_config(&self) -> StateConfig {
+        StateConfig {
+            cache: CacheConfig {
+                max_entries: self.max_entries,
+                max_bytes: self.max_bytes,
+            },
+            initial_freq: self.initial_freq,
+            ms_to_microusd: self.ms_to_microusd,
+            default_lease_timeout_ms: self.default_lease_timeout_ms,
+            wait_retry_ms: self.wait_retry_ms,
+            ..Default::default()
+        }
+    }
+}

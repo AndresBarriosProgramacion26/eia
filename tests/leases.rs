@@ -156,7 +156,8 @@ fn failed_commit_validation_preserves_lease_and_existing_values() {
             coalesced_waits: 0
         }
     );
-    assert!(s.cache().peek(b"other").is_some());
+    assert_eq!(s.cache().peek(b"other").unwrap().value, b("v"));
+    assert_eq!(s.cache().evictions(), 0);
     assert!(
         s.commit(
             b("k"),
@@ -176,6 +177,8 @@ fn failed_commit_validation_preserves_lease_and_existing_values() {
             .is_err()
     );
     assert_eq!(s.active_lease_count(), 1);
+    assert_eq!(s.cache().evictions(), 0);
+    assert_eq!(s.cache().peek(b"other").unwrap().value, b("v"));
     s.commit(b("k"), t, b("v"), cost(2), None, now).unwrap();
     assert_eq!(s.active_lease_count(), 0);
 }

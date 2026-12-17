@@ -1,0 +1,514 @@
+use bytes::{Buf, Bytes, BytesMut};
+use eza::engine::CacheConfig;
+use eza::engine::{EvictionPolicy, GdsfPolicy};
+use eza::lease::LeaseCoordinator;
+use eza::protocol::{Frame, encode, parse_frame};
+use eza::server::{DynState, run};
+use eza::state::{ServerState, StateConfig};
+use serde_json::Value;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio::time::{Duration, timeout};
+
+struct TestServer {
+    addr: SocketAddr,
+    task: JoinHandle<()>,
+    state: DynState,
+}
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+async fn start(entries: usize, bytes: usize) -> TestServer {
+    let cfg = StateConfig {
+        cache: CacheConfig {
+            max_entries: entries,
+            max_bytes: bytes,
+        },
+        default_lease_timeout_ms: 500,
+        wait_retry_ms: 17,
+        ..Default::default()
+    };
+    start_with_config(cfg).await
+}
+async fn start_with_config(cfg: StateConfig) -> TestServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let policy: Box<dyn EvictionPolicy + Send> = Box::new(GdsfPolicy::new());
+    let state: DynState = Arc::new(Mutex::new(ServerState::new(
+        cfg,
+        policy,
+        LeaseCoordinator::with_seed(1_000_000),
+    )));
+    let task_state = Arc::clone(&state);
+    let task = tokio::spawn(async move {
+        run(listener, task_state, "GDSF".into()).await.unwrap();
+    });
+    TestServer { addr, task, state }
+}
+struct Client {
+    stream: TcpStream,
+    buffer: BytesMut,
+}
+impl Client {
+    async fn connect(addr: SocketAddr) -> Self {
+        Self {
+            stream: TcpStream::connect(addr).await.unwrap(),
+            buffer: BytesMut::new(),
+        }
+    }
+    async fn write(&mut self, frame: Frame) {
+        self.stream.write_all(&encode(&frame)).await.unwrap();
+    }
+    async fn raw(&mut self, bytes: &[u8]) {
+        self.stream.write_all(bytes).await.unwrap();
+    }
+    async fn read(&mut self) -> Frame {
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some((frame, used)) = parse_frame(&self.buffer).unwrap() {
+                    self.buffer.advance(used);
+                    return frame;
+                }
+                assert!(
+                    self.stream.read_buf(&mut self.buffer).await.unwrap() > 0,
+                    "unexpected EOF"
+                );
+            }
+        })
+        .await
+        .expect("response timeout")
+    }
+    async fn call(&mut self, args: &[&str]) -> Frame {
+        self.write(command(args)).await;
+        self.read().await
+    }
+}
+fn command(args: &[&str]) -> Frame {
+    Frame::Array(args.iter().map(|x| Frame::bulk((*x).to_owned())).collect())
+}
+fn b(s: &str) -> Frame {
+    Frame::bulk(s.to_owned())
+}
+fn integer(frame: Frame) -> i128 {
+    if let Frame::Integer(n) = frame {
+        n
+    } else {
+        panic!("expected integer: {frame:?}")
+    }
+}
+fn token(frame: Frame) -> i128 {
+    if let Frame::Array(items) = frame {
+        assert_eq!(items[0], b("LEASE"));
+        integer(items[1].clone())
+    } else {
+        panic!("expected array")
+    }
+}
+fn json(frame: Frame) -> Value {
+    if let Frame::Bulk(Some(data)) = frame {
+        serde_json::from_slice(&data).unwrap()
+    } else {
+        panic!("expected JSON bulk: {frame:?}")
+    }
+}
+fn error(frame: Frame) {
+    assert!(
+        matches!(frame, Frame::Error(ref s) if s.starts_with("ERR")),
+        "{frame:?}"
+    );
+}
+
+#[tokio::test]
+async fn standard_commands_and_ttl() {
+    let server = start(10, 1000).await;
+    let mut c = Client::connect(server.addr).await;
+    assert_eq!(c.call(&["pInG"]).await, Frame::simple("PONG"));
+    assert_eq!(c.call(&["PING", "hello"]).await, b("hello"));
+    assert_eq!(c.call(&["GET", "missing"]).await, Frame::Bulk(None));
+    assert_eq!(
+        c.call(&["SET", "a", "v", "EX", "5"]).await,
+        Frame::simple("OK")
+    );
+    assert_eq!(c.call(&["GET", "a"]).await, b("v"));
+    assert_eq!(
+        c.call(&["EXISTS", "a", "a", "missing"]).await,
+        Frame::Integer(2)
+    );
+    assert!((0..=5).contains(&integer(c.call(&["TTL", "a"]).await)));
+    assert_eq!(c.call(&["EXPIRE", "a", "20"]).await, Frame::Integer(1));
+    assert_eq!(c.call(&["DEL", "a", "missing"]).await, Frame::Integer(1));
+    assert_eq!(c.call(&["TTL", "a"]).await, Frame::Integer(-2));
+    assert_eq!(
+        c.call(&["SET", "b", "v", "PX", "5000"]).await,
+        Frame::simple("OK")
+    );
+    assert_eq!(c.call(&["EXPIRE", "b", "0"]).await, Frame::Integer(1));
+    assert_eq!(c.call(&["GET", "b"]).await, Frame::Bulk(None));
+    let info = c.call(&["INFO"]).await;
+    assert!(
+        matches!(info,Frame::Bulk(Some(ref data)) if String::from_utf8_lossy(data).contains("EZÃ"))
+    );
+    assert_eq!(c.call(&["FLUSHDB"]).await, Frame::simple("OK"));
+    assert_eq!(c.call(&["EXISTS", "a", "b"]).await, Frame::Integer(0));
+}
+
+#[tokio::test]
+async fn write_options_cost_classes_and_stats_suite() {
+    let server = start(10, 1000).await;
+    let mut c = Client::connect(server.addr).await;
+    assert_eq!(
+        c.call(&["COST.CLASS.SET", "sql:lookup", "42"]).await,
+        Frame::simple("OK")
+    );
+    assert_eq!(
+        json(c.call(&["COST.CLASS.GET", "sql:lookup"]).await)["micro_usd"],
+        42
+    );
+    assert_eq!(
+        c.call(&["COST.CLASS.GET", "absent"]).await,
+        Frame::Bulk(None)
+    );
+    assert_eq!(
+        json(c.call(&["COST.CLASS.LIST"]).await)
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        c.call(&["SET", "a", "v", "CLASS", "sql:lookup"]).await,
+        Frame::simple("OK")
+    );
+    assert_eq!(
+        c.call(&["COST.CLASS.SET", "sql:lookup", "99"]).await,
+        Frame::simple("OK")
+    );
+    let classes = json(c.call(&["COST.STATS", "CLASSES"]).await);
+    assert_eq!(classes[0]["entries_current"], 1);
+    assert_eq!(classes[0]["micro_usd"], 99);
+    let top = json(c.call(&["COST.STATS", "TOPKEYS", "1"]).await);
+    assert_eq!(top[0]["cost_micro_usd"], 42);
+    error(c.call(&["SET", "bad", "v", "CLASS", "unknown"]).await);
+    error(c.call(&["SET", "bad", "v", "EX", "0"]).await);
+    error(c.call(&["SET", "bad", "v", "PX", "-1"]).await);
+    error(c.call(&["SET", "bad", "v", "COST_MS", "abc"]).await);
+    assert_eq!(c.call(&["GET", "missing"]).await, Frame::Bulk(None));
+    let stats = json(c.call(&["COST.STATS"]).await);
+    assert_eq!(stats["production"]["misses"], 1);
+    assert_eq!(stats["shadow_lru"]["misses"], 1);
+    assert_eq!(stats["memory_bytes"], 66);
+    assert_eq!(c.call(&["COST.STATS", "RESET"]).await, Frame::simple("OK"));
+    assert_eq!(
+        json(c.call(&["COST.STATS"]).await)["production"]["misses"],
+        0
+    );
+    assert_eq!(c.call(&["GET", "a"]).await, b("v"));
+    assert_eq!(
+        json(c.call(&["COST.CLASS.GET", "sql:lookup"]).await)["micro_usd"],
+        99
+    );
+}
+
+#[tokio::test]
+async fn fragmented_pipelined_and_binary_bulk_requests() {
+    let server = start(10, 1000).await;
+    let mut c = Client::connect(server.addr).await;
+    let request = encode(&command(&["SET", "key", "value"]));
+    for byte in request {
+        c.raw(&[byte]).await;
+    }
+    assert_eq!(c.read().await, Frame::simple("OK"));
+    let mut pipeline = encode(&command(&["GET", "key"]));
+    pipeline.extend(encode(&command(&["PING"])));
+    pipeline.extend(encode(&command(&["DEL", "key"])));
+    c.raw(&pipeline).await;
+    assert_eq!(c.read().await, b("value"));
+    assert_eq!(c.read().await, Frame::simple("PONG"));
+    assert_eq!(c.read().await, Frame::Integer(1));
+    let binary = Frame::Array(vec![
+        b("SET"),
+        b("raw"),
+        Frame::Bulk(Some(Bytes::from_static(b"a\0b\r\n"))),
+    ]);
+    c.write(binary).await;
+    assert_eq!(c.read().await, Frame::simple("OK"));
+    assert_eq!(
+        c.call(&["GET", "raw"]).await,
+        Frame::Bulk(Some(Bytes::from_static(b"a\0b\r\n")))
+    );
+}
+
+#[tokio::test]
+async fn malformed_and_oversized_frames_return_error_and_close() {
+    let server = start(10, 1000).await;
+    for raw in [
+        b"$-2\r\n".as_slice(),
+        b"*99999999\r\n",
+        b"$999999999\r\n",
+        b"?bad\r\n",
+        b"*1\n",
+        b"$3\r\nabcxx",
+    ] {
+        let mut c = Client::connect(server.addr).await;
+        c.raw(raw).await;
+        error(c.read().await);
+        let mut tail = [0; 1];
+        assert_eq!(
+            timeout(Duration::from_secs(2), c.stream.read(&mut tail))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+    }
+    let mut c = Client::connect(server.addr).await;
+    c.raw(b"*2\r\n$4\r\nPING\r\n$5\r\nhe").await;
+    c.stream.shutdown().await.unwrap();
+    let mut tail = [0; 1];
+    assert_eq!(
+        timeout(Duration::from_secs(2), c.stream.read(&mut tail))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn lease_commands_status_wait_release_and_commit_validation() {
+    let server = start(2, 140).await;
+    let mut c = Client::connect(server.addr).await;
+    let t = token(c.call(&["CACHE.LEASE.ACQUIRE", "k"]).await);
+    assert_eq!(
+        c.call(&["CACHE.LEASE.ACQUIRE", "k"]).await,
+        Frame::Array(vec![b("WAIT"), Frame::Integer(17)])
+    );
+    let status = c.call(&["CACHE.LEASE.STATUS", "k"]).await;
+    assert!(
+        matches!(status,Frame::Array(ref v) if v.len()==3 && v[0]==b("ACTIVE") && v[2]==Frame::Integer(1))
+    );
+    assert!(!format!("{status:?}").contains(&t.to_string()));
+    error(
+        c.call(&["CACHE.LEASE.COMMIT", "k", &(t + 1).to_string(), "v"])
+            .await,
+    );
+    error(
+        c.call(&["CACHE.LEASE.COMMIT", "k", &t.to_string(), &"x".repeat(100)])
+            .await,
+    );
+    error(
+        c.call(&[
+            "CACHE.LEASE.COMMIT",
+            "k",
+            &t.to_string(),
+            "v",
+            "CLASS",
+            "missing",
+        ])
+        .await,
+    );
+    assert!(
+        matches!(c.call(&["CACHE.LEASE.STATUS","k"]).await,Frame::Array(ref v) if v[0]==b("ACTIVE"))
+    );
+    assert_eq!(
+        c.call(&[
+            "CACHE.LEASE.COMMIT",
+            "k",
+            &t.to_string(),
+            "v",
+            "COST_MICROUSD",
+            "7"
+        ])
+        .await,
+        Frame::simple("OK")
+    );
+    assert_eq!(
+        c.call(&["CACHE.LEASE.ACQUIRE", "k"]).await,
+        Frame::Array(vec![b("HIT"), b("v")])
+    );
+    assert_eq!(
+        json(c.call(&["COST.STATS"]).await)["stampede_avoided_micro_usd"],
+        7
+    );
+    let t = token(c.call(&["CACHE.LEASE.ACQUIRE", "other"]).await);
+    error(
+        c.call(&["CACHE.LEASE.RELEASE", "other", &(t + 1).to_string()])
+            .await,
+    );
+    assert_eq!(
+        c.call(&["CACHE.LEASE.RELEASE", "other", &t.to_string()])
+            .await,
+        Frame::simple("OK")
+    );
+    assert_eq!(
+        c.call(&["CACHE.LEASE.STATUS", "other"]).await,
+        Frame::Array(vec![b("NONE")])
+    );
+}
+
+async fn stale_commit_after<F: FnOnce(i128) -> Vec<&'static str>>(server: &TestServer, action: F) {
+    let mut c = Client::connect(server.addr).await;
+    let t = token(c.call(&["CACHE.LEASE.ACQUIRE", "lease"]).await);
+    let action_args = action(t);
+    assert!(!matches!(c.call(&action_args).await, Frame::Error(_)));
+    error(
+        c.call(&["CACHE.LEASE.COMMIT", "lease", &t.to_string(), "stale"])
+            .await,
+    );
+}
+
+#[tokio::test]
+async fn lease_invalidation_over_sockets() {
+    let server = start(3, 1000).await;
+    stale_commit_after(&server, |_| vec!["DEL", "lease"]).await;
+    stale_commit_after(&server, |_| vec!["EXPIRE", "lease", "0"]).await;
+    stale_commit_after(&server, |_| vec!["SET", "lease", "new"]).await;
+    let mut c = Client::connect(server.addr).await;
+    assert_eq!(c.call(&["GET", "lease"]).await, b("new"));
+    c.call(&["DEL", "lease"]).await;
+    stale_commit_after(&server, |_| vec!["FLUSHDB"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_socket_acquire_has_single_lease_then_commit() {
+    let server = start(5, 1000).await;
+    let count = 8;
+    let barrier = Arc::new(tokio::sync::Barrier::new(count));
+    let mut tasks = Vec::new();
+    for _ in 0..count {
+        let addr = server.addr;
+        let barrier = Arc::clone(&barrier);
+        tasks.push(tokio::spawn(async move {
+            let mut c = Client::connect(addr).await;
+            barrier.wait().await;
+            c.call(&["CACHE.LEASE.ACQUIRE", "race"]).await
+        }));
+    }
+    let mut lease = 0;
+    let mut waits = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Frame::Array(v) if v[0] == b("LEASE") => lease = integer(v[1].clone()),
+            Frame::Array(v) if v[0] == b("WAIT") => waits += 1,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(lease > 0);
+    assert_eq!(waits, count - 1);
+    let mut c = Client::connect(server.addr).await;
+    assert_eq!(
+        c.call(&[
+            "CACHE.LEASE.COMMIT",
+            "race",
+            &lease.to_string(),
+            "done",
+            "COST_MICROUSD",
+            "3"
+        ])
+        .await,
+        Frame::simple("OK")
+    );
+    assert_eq!(c.call(&["GET", "race"]).await, b("done"));
+    let stats = json(c.call(&["COST.STATS"]).await);
+    assert_eq!(stats["production"]["misses"], 1);
+    assert_eq!(stats["coalesced_waits"], count - 1);
+    assert_eq!(stats["stampede_avoided_micro_usd"], 3 * (count - 1));
+}
+
+#[test]
+fn resp2_frame_roundtrip_and_partial_parser() {
+    let frame = Frame::Array(vec![
+        Frame::Simple(Bytes::from_static(b"OK")),
+        Frame::Integer(-42),
+        Frame::Bulk(None),
+        Frame::Error("ERR sample".into()),
+        Frame::NullArray,
+    ]);
+    let encoded = encode(&frame);
+    assert_eq!(parse_frame(&encoded).unwrap(), Some((frame, encoded.len())));
+    for prefix in 0..encoded.len() {
+        assert_eq!(parse_frame(&encoded[..prefix]).unwrap(), None);
+    }
+    assert!(parse_frame(b"+bad\nline\r\n").is_err());
+    assert!(parse_frame(b"*-3\r\n").is_err());
+}
+
+#[test]
+fn cli_accepts_all_phase_five_flags() {
+    use clap::Parser;
+    use eza::config::{Cli, PolicyChoice};
+    let cli = Cli::try_parse_from([
+        "eza",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--metrics-port",
+        "9091",
+        "--max-entries",
+        "10",
+        "--max-bytes",
+        "4096",
+        "--eviction-policy",
+        "lru",
+        "--initial-freq",
+        "0",
+        "--ms-to-microusd",
+        "8",
+        "--default-lease-timeout-ms",
+        "100",
+        "--wait-retry-ms",
+        "20",
+    ])
+    .unwrap();
+    assert_eq!(cli.host, "0.0.0.0");
+    assert_eq!((cli.port, cli.metrics_port), (6380, 9091));
+    assert_eq!(cli.eviction_policy, PolicyChoice::Lru);
+    assert_eq!(cli.state_config().cache.max_entries, 10);
+    assert_eq!(cli.state_config().cache.max_bytes, 4096);
+    assert_eq!(cli.state_config().initial_freq, 0);
+    assert_eq!(cli.state_config().ms_to_microusd, Some(8));
+    assert_eq!(cli.state_config().default_lease_timeout_ms, 100);
+    assert_eq!(cli.state_config().wait_retry_ms, 20);
+    assert!(Cli::try_parse_from(["eza", "--initial-freq", "2"]).is_err());
+}
+
+#[tokio::test]
+async fn tokio_runtime_sweeps_expired_keys_leases_and_get_only_pending() {
+    let cfg = StateConfig {
+        cache: CacheConfig {
+            max_entries: 4,
+            max_bytes: 1000,
+        },
+        default_lease_timeout_ms: 10,
+        pending_miss_ttl: Duration::from_millis(10),
+        ..Default::default()
+    };
+    let server = start_with_config(cfg).await;
+    let mut c = Client::connect(server.addr).await;
+    c.call(&["SET", "ttl", "v", "PX", "10"]).await;
+    c.call(&["CACHE.LEASE.ACQUIRE", "lease", "10"]).await;
+    c.call(&["GET", "get-only"]).await;
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let done = {
+                let guard = server.state.lock().unwrap();
+                guard.cache().entry_count() == 0
+                    && guard.shadow().entry_count() == 0
+                    && guard.active_lease_count() == 0
+                    && guard.pending_count() == 0
+            };
+            if done {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("runtime sweep timeout");
+}

@@ -9,3 +9,8 @@ description = "EZÃ economic in-memory cache"
 [dependencies]
 bytes = "1"
 thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
