@@ -10,7 +10,15 @@
 - **Project rename.** EZÃ/eza was renamed EIA/eia because `eza` is already the name of a widely used `ls` replacement. The working directory can be renamed separately. `SPEC.md` stays at the repository root, untouched, as the original v1 specification artifact.
 - **ASCII identifiers.** The display name, Cargo package, Rust crate, and Prometheus metrics use EIA/eia consistently.
 - **Measured benchmark scope.** Direct-cache baselines compare LRU and GDSF under identical traces. The full-state variant measures Shadow LRU plus accounting overhead, which is explicitly labeled in benchmark results.
+- **Adaptive controller is opt-in.** LRU, LFU, and GDSF-f1 run as metadata-only competitors under the same logical limits. Their windowed known-cost estimates are compared with observed production expenditure because a candidate that has run since startup can diverge from a re-indexed production policy after a switch. Hysteresis and cooldown limit switching. This is inspired by prior adaptive caching work such as [LeCaR](https://www.usenix.org/system/files/conference/hotstorage18/hotstorage18-paper-vietri.pdf); it is a heuristic, not a proven novel optimal algorithm. Re-indexing preserves resident values and metadata, while the new GDSF index starts with a fresh inflation value.
+- **Adaptive overhead is explicit.** The three candidate maps and indexes duplicate some of the original Shadow LRU metadata and perform work on each read and fill. Their estimated bytes are reported separately. The full-state benchmark timings include the original Shadow LRU and attribution overhead too, so they cannot isolate policy-controller CPU cost.
 
 Deferred v2 ideas in the specification include io_uring, NUMA pinning, hugepages, WASM, replication, distributed clustering, WAL, persistence, Lua scripting, full Redis compatibility, machine-learning eviction, and complex admission. None are implemented here.
 
 A future v2 might offer optional `--shadow off` or sampled Shadow LRU mode for deployments that prefer less in-process counterfactual overhead. Neither mode is implemented in v1; the current server always maintains Shadow LRU. Such an option would need explicit semantics for disabled or sampled savings estimates.
+
+Further scoped roadmap ideas (none implemented):
+
+- **Automatic cost inference.** With `--ms-to-microusd`, maintain bounded EWMA latency estimates per key prefix or named class from observed fills, then use the inferred amount only when no explicit cost is supplied. Label it as a proxy latency conversion, never a provider invoice, and bound group cardinality and decay behavior.
+- **Access control and encryption.** Add basic `AUTH`/`--requirepass` with explicit credential handling. Until native TLS exists, deploy behind a trusted TLS terminator and isolate the plaintext backend port; this is deployment guidance, not an implemented security feature.
+- **RSS calibration.** Measure allocator RSS against the logical `ENTRY_OVERHEAD=64` estimate across key/value sizes, account for index and shadow metadata separately, and choose a documented correction or limit. Logical bytes currently are not a promise about process RSS.

@@ -1,6 +1,6 @@
 use clap::Parser;
 use eia::config::{Cli, PolicyChoice};
-use eia::engine::{EvictionPolicy, GdsfPolicy, LruPolicy};
+use eia::engine::{AdaptivePolicy, EvictionPolicy, GdsfPolicy, LruPolicy};
 use eia::lease::LeaseCoordinator;
 use eia::server::{DynState, run};
 use eia::state::ServerState;
@@ -19,9 +19,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.max_entries == 0 {
         return Err("--max-entries must be at least 1".into());
     }
+    if cli.eviction_policy == PolicyChoice::Adaptive && cli.initial_freq != 1 {
+        return Err("adaptive requires --initial-freq 1".into());
+    }
     let (policy, name): (Box<dyn EvictionPolicy + Send>, &str) = match cli.eviction_policy {
         PolicyChoice::Gdsf => (Box::new(GdsfPolicy::new()), "GDSF"),
         PolicyChoice::Lru => (Box::new(LruPolicy::new()), "LRU"),
+        PolicyChoice::Adaptive => (Box::new(AdaptivePolicy::new()), "ADAPTIVE"),
     };
     let state: DynState = Arc::new(Mutex::new(ServerState::new(
         cli.state_config(),

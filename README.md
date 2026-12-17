@@ -11,6 +11,26 @@ EIA does not claim to invent economic caching, GDSF, single-flight, or shadow ca
 - **Metadata-only Shadow LRU** simulates conventional LRU under the same logical capacity limits. Its counterfactual eviction savings are separate from stampede avoidance.
 - **Built-in observability** exposes `COST.STATS*` JSON replies and Prometheus metrics at `/metrics` with the `eia_` prefix.
 
+The opt-in `--eviction-policy adaptive` mode runs metadata-only LRU, LFU, and GDSF-f1 competitors under the same limits. Every 2,000 reads by default, it compares their known-cost estimates with the observed active-policy cost and switches only when an alternative clears the configured gain and cooldown gates. A switch re-indexes resident entries without dropping values, costs, frequencies, or TTLs. This is a heuristic inspired by adaptive caching research, not an optimal-policy guarantee.
+
+## Larger-capacity results
+
+These are **single-run, deterministic** in-process traces with 1,000 entries and a 4 MiB logical byte cap. Policy columns share the same inputs. Adaptive includes the full Shadow LRU and accounting path, so its runtime measures more than the policy controller alone. See [methodology and complete tables](docs/BENCHMARKS.md).
+
+| Workload | Policy | Hits / misses | Hit rate | Est. recomputation cost (µUSD) | Evictions | Shadow / adaptive metadata | Elapsed |
+|---|---|---:|---:|---:|---:|---:|---:|
+| LLM mixed-cost, 100k | LRU | 73,683 / 26,317 | 73.68% | 192,145,150 | 25,317 | 0 / 0 B | 68.50 ms |
+| LLM mixed-cost, 100k | GDSF-f1 | 72,203 / 27,797 | 72.20% | 78,183,300 | 26,797 | 0 / 0 B | 63.21 ms |
+| LLM mixed-cost, 100k | Adaptive | 72,246 / 27,754 | 72.25% | 79,929,400 | 26,754 | 71,580 / 287,051 B | 253.98 ms |
+| Shifting uniform-cost, 100k | LRU | 78,777 / 21,223 | 78.78% | 2,122,300 | 20,223 | 0 / 0 B | 51.69 ms |
+| Shifting uniform-cost, 100k | GDSF-f1 | 70,782 / 29,218 | 70.78% | 2,921,800 | 28,218 | 0 / 0 B | 65.85 ms |
+| Shifting uniform-cost, 100k | Adaptive | 78,722 / 21,278 | 78.72% | 2,127,800 | 20,278 | 73,901 / 293,679 B | 277.77 ms |
+| Shift → LLM → shift, 150k | LRU | 115,350 / 34,650 | 76.90% | 103,810,250 | 33,650 | 0 / 0 B | 98.91 ms |
+| Shift → LLM → shift, 150k | GDSF-f1 | 85,078 / 64,922 | 56.72% | 51,715,450 | 63,922 | 0 / 0 B | 142.28 ms |
+| Shift → LLM → shift, 150k | Adaptive | 114,552 / 35,448 | 76.37% | 50,162,650 | 34,448 | 73,882 / 291,827 B | 882.62 ms |
+
+Adaptive switched to GDSF-f1 in the expensive middle phase and back to LRU in the final shift. It still trailed LRU on that final phase by 10.5% estimated cost, and trailed static GDSF-f1 on the standalone LLM case by 2.2%. The full adaptive path took substantially more CPU time and metadata than the direct-cache baselines in this run.
+
 ## Why hit rate can mislead
 
 These are **synthetic, deterministic 20,000-operation traces** with a 16-entry cache. Elapsed times come from one run; the generator, full 400-operation results, and Criterion timings are in [BENCHMARKS.md](docs/BENCHMARKS.md).
@@ -43,7 +63,7 @@ cargo run --release -- --host 127.0.0.1 --port 6379 --metrics-port 9090 \
   --max-entries 100000 --max-bytes 67108864 --eviction-policy gdsf --initial-freq 1
 ```
 
-The default policy is GDSF with `--initial-freq 1`. Use `--eviction-policy lru` for a recency baseline or `--initial-freq 0` to compare admission behavior. `--ms-to-microusd RATE` converts supplied or observed milliseconds into micro-USD; without it, durations are telemetry only. `cargo run -- --help` lists all flags. Structured logs honor `RUST_LOG`. The Prometheus listener uses port 9090 by default.
+The default policy is GDSF with `--initial-freq 1`. Use `--eviction-policy lru` for a recency baseline or `--initial-freq 0` to compare GDSF admission behavior. Opt in to the controller with `--eviction-policy adaptive`; tune it with `--adaptive-window-ops` (default 2000), `--adaptive-cooldown-ops` (default 1000), and `--adaptive-min-gain-bps` (default 300, or 3%). Adaptive requires `--initial-freq 1`. `--ms-to-microusd RATE` converts supplied or observed milliseconds into micro-USD; without it, durations are telemetry only. `cargo run -- --help` lists all flags. Structured logs honor `RUST_LOG`. The Prometheus listener uses port 9090 by default.
 
 ## Try the commands
 

@@ -1,0 +1,378 @@
+use crate::engine::{CacheConfig, Entry, EvictionPolicy, PolicyKind, entry_size};
+use bytes::Bytes;
+use std::collections::HashMap;
+use std::time::Instant;
+
+const METADATA_OVERHEAD: usize = 88;
+
+#[derive(Clone)]
+struct MetaEntry {
+    key: Bytes,
+    size: usize,
+    cost: u64,
+    expires_at: Option<Instant>,
+    freq: u32,
+    seq: u128,
+}
+
+struct Candidate {
+    config: CacheConfig,
+    entries: HashMap<Bytes, MetaEntry>,
+    bytes: usize,
+    seq: u128,
+    policy: Box<dyn EvictionPolicy + Send>,
+    has_expiry: bool,
+}
+
+impl Candidate {
+    fn new(config: CacheConfig, kind: PolicyKind) -> Self {
+        Self {
+            config,
+            entries: HashMap::new(),
+            bytes: 0,
+            seq: 0,
+            policy: kind.new_policy(),
+            has_expiry: false,
+        }
+    }
+    fn synthetic(entry: &MetaEntry) -> Entry {
+        Entry {
+            key: entry.key.clone(),
+            value: Bytes::new(),
+            accounted_size_bytes: entry.size,
+            cost: crate::economics::Cost {
+                micro_usd: entry.cost,
+            },
+            class: None,
+            supplied_ms: None,
+            observed_fill_ms: None,
+            expires_at: entry.expires_at,
+            access_count: entry.freq,
+            seq_id: entry.seq,
+        }
+    }
+    fn remove(&mut self, key: &[u8]) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.policy.remove(key);
+            self.bytes -= entry.size;
+        }
+    }
+    fn sweep(&mut self, now: Instant) {
+        let expired: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| e.expires_at.is_some_and(|at| now >= at))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in expired {
+            self.remove(&key);
+        }
+    }
+    fn access(&mut self, key: &[u8], now: Instant) -> bool {
+        if self
+            .entries
+            .get(key)
+            .is_some_and(|e| e.expires_at.is_some_and(|at| now >= at))
+        {
+            self.remove(key);
+        }
+        if let Some(entry) = self.entries.get_mut(key) {
+            self.seq = self.seq.saturating_add(1);
+            entry.seq = self.seq;
+            entry.freq = entry.freq.saturating_add(1);
+            self.policy.upsert(&Self::synthetic(entry));
+            true
+        } else {
+            false
+        }
+    }
+    fn insert(
+        &mut self,
+        key: Bytes,
+        value: &[u8],
+        cost: u64,
+        expires_at: Option<Instant>,
+        now: Instant,
+    ) {
+        let size = entry_size(&key, value);
+        if self.config.max_entries == 0 || size > self.config.max_bytes {
+            return;
+        }
+        if self.has_expiry {
+            self.sweep(now);
+        }
+        self.remove(&key);
+        while self.entries.len() >= self.config.max_entries
+            || self.bytes > self.config.max_bytes - size
+        {
+            if let Some(victim) = self.policy.evict() {
+                self.remove(&victim);
+            } else {
+                break;
+            }
+        }
+        self.seq = self.seq.saturating_add(1);
+        let entry = MetaEntry {
+            key: key.clone(),
+            size,
+            cost,
+            expires_at,
+            freq: 1,
+            seq: self.seq,
+        };
+        self.has_expiry |= expires_at.is_some();
+        self.policy.upsert(&Self::synthetic(&entry));
+        self.bytes += size;
+        self.entries.insert(key, entry);
+    }
+    fn set_expiration(&mut self, key: &[u8], deadline: Instant) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.expires_at = Some(deadline);
+            self.has_expiry = true;
+        }
+    }
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+        self.policy.clear();
+        self.has_expiry = false;
+    }
+    fn metadata_bytes(&self) -> usize {
+        self.entries
+            .values()
+            .map(|e| METADATA_OVERHEAD.saturating_add(e.key.len()))
+            .sum()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    hits: [bool; 3],
+    expires_at: Instant,
+    seq: u128,
+}
+
+/// Shadow candidates record known recomputation costs only. They never own value bytes.
+pub struct AdaptiveController {
+    candidates: [Candidate; 3],
+    pending: HashMap<Bytes, Pending>,
+    pending_limit: usize,
+    pending_seq: u128,
+    window_costs: [u128; 3],
+    production_window_cost: u128,
+    last_production_window_cost: u128,
+    last_window_costs: [u128; 3],
+    window_ops: u64,
+    total_ops: u64,
+    last_switch_op: u64,
+    window: u64,
+    cooldown: u64,
+    min_gain_bps: u16,
+    switches: u64,
+    last_reason: String,
+    last_reason_code: &'static str,
+}
+
+impl AdaptiveController {
+    pub fn new(config: CacheConfig, window: u64, cooldown: u64, min_gain_bps: u16) -> Self {
+        Self {
+            candidates: PolicyKind::ALL.map(|kind| Candidate::new(config, kind)),
+            pending: HashMap::new(),
+            pending_limit: config.max_entries.max(1),
+            pending_seq: 0,
+            window_costs: [0; 3],
+            production_window_cost: 0,
+            last_production_window_cost: 0,
+            last_window_costs: [0; 3],
+            window_ops: 0,
+            total_ops: 0,
+            last_switch_op: 0,
+            window: window.max(1),
+            cooldown,
+            min_gain_bps: min_gain_bps.min(10_000),
+            switches: 0,
+            last_reason: "initial LRU".into(),
+            last_reason_code: "initial_lru",
+        }
+    }
+    pub fn record_read(
+        &mut self,
+        key: Bytes,
+        production_cost: Option<u64>,
+        now: Instant,
+        expires_at: Instant,
+    ) {
+        let hits = std::array::from_fn(|index| self.candidates[index].access(&key, now));
+        self.window_ops = self.window_ops.saturating_add(1);
+        self.total_ops = self.total_ops.saturating_add(1);
+        if let Some(cost) = production_cost {
+            for (index, hit) in hits.into_iter().enumerate() {
+                if !hit {
+                    self.window_costs[index] =
+                        self.window_costs[index].saturating_add(cost as u128);
+                }
+            }
+        } else {
+            self.pending_seq = self.pending_seq.saturating_add(1);
+            if !self.pending.contains_key(&key)
+                && self.pending.len() >= self.pending_limit
+                && let Some(oldest) = self
+                    .pending
+                    .iter()
+                    .min_by_key(|(_, p)| p.seq)
+                    .map(|(k, _)| k.clone())
+            {
+                self.pending.remove(&oldest);
+            }
+            self.pending.insert(
+                key,
+                Pending {
+                    hits,
+                    expires_at,
+                    seq: self.pending_seq,
+                },
+            );
+        }
+    }
+    pub fn charge_fill(&mut self, key: &[u8], cost: u64, now: Instant) {
+        if let Some(pending) = self.pending.remove(key).filter(|p| now < p.expires_at) {
+            self.production_window_cost = self.production_window_cost.saturating_add(cost as u128);
+            for (index, hit) in pending.hits.into_iter().enumerate() {
+                if !hit {
+                    self.window_costs[index] =
+                        self.window_costs[index].saturating_add(cost as u128);
+                }
+            }
+        }
+    }
+    pub fn insert(
+        &mut self,
+        key: Bytes,
+        value: &[u8],
+        cost: u64,
+        expires_at: Option<Instant>,
+        now: Instant,
+    ) {
+        for candidate in &mut self.candidates {
+            candidate.insert(key.clone(), value, cost, expires_at, now);
+        }
+    }
+    pub fn evaluate(&mut self, current: PolicyKind) -> Option<PolicyKind> {
+        if self.window_ops < self.window {
+            return None;
+        }
+        self.last_window_costs = self.window_costs;
+        self.last_production_window_cost = self.production_window_cost;
+        self.window_costs = [0; 3];
+        self.production_window_cost = 0;
+        self.window_ops = 0;
+        if self.total_ops.saturating_sub(self.last_switch_op) < self.cooldown {
+            return None;
+        }
+        // A shadow that has run since startup can diverge from the active index after
+        // a policy switch. Compare alternatives with the active production cost.
+        let current_cost = self.last_production_window_cost;
+        if current_cost == 0 {
+            return None;
+        }
+        let best = PolicyKind::ALL
+            .into_iter()
+            .filter(|kind| *kind != current)
+            .min_by_key(|kind| (self.last_window_costs[kind.index()], kind.index()))
+            .unwrap();
+        let best_cost = self.last_window_costs[best.index()];
+        if best == current || best_cost >= current_cost {
+            return None;
+        }
+        let gain = current_cost - best_cost;
+        if gain.saturating_mul(10_000) < current_cost.saturating_mul(self.min_gain_bps as u128) {
+            return None;
+        }
+        self.switches = self.switches.saturating_add(1);
+        self.last_switch_op = self.total_ops;
+        self.last_reason = format!(
+            "{} estimated {} micro-USD vs {} at {} micro-USD over {} reads",
+            best.name(),
+            best_cost,
+            current.name(),
+            current_cost,
+            self.window
+        );
+        self.last_reason_code = match (current, best) {
+            (PolicyKind::Lru, PolicyKind::Lfu) => "lfu_over_lru",
+            (PolicyKind::Lru, PolicyKind::Gdsf) => "gdsf_f1_over_lru",
+            (PolicyKind::Lfu, PolicyKind::Lru) => "lru_over_lfu",
+            (PolicyKind::Lfu, PolicyKind::Gdsf) => "gdsf_f1_over_lfu",
+            (PolicyKind::Gdsf, PolicyKind::Lru) => "lru_over_gdsf_f1",
+            (PolicyKind::Gdsf, PolicyKind::Lfu) => "lfu_over_gdsf_f1",
+            _ => "initial_lru",
+        };
+        Some(best)
+    }
+    pub fn remove(&mut self, key: &[u8]) {
+        for c in &mut self.candidates {
+            c.remove(key);
+        }
+        self.pending.remove(key);
+    }
+    pub fn set_expiration(&mut self, key: &[u8], deadline: Instant) {
+        for c in &mut self.candidates {
+            c.set_expiration(key, deadline);
+        }
+    }
+    pub fn sweep(&mut self, now: Instant) {
+        for c in &mut self.candidates {
+            c.sweep(now);
+        }
+        self.pending.retain(|_, p| now < p.expires_at);
+    }
+    pub fn clear(&mut self) {
+        for c in &mut self.candidates {
+            c.clear();
+        }
+        self.pending.clear();
+        self.window_costs = [0; 3];
+        self.production_window_cost = 0;
+        self.window_ops = 0;
+    }
+    pub fn metadata_bytes(&self) -> usize {
+        self.candidates
+            .iter()
+            .map(Candidate::metadata_bytes)
+            .sum::<usize>()
+            + self.pending.len() * 64
+    }
+    pub fn switches(&self) -> u64 {
+        self.switches
+    }
+    pub fn last_reason(&self) -> &str {
+        &self.last_reason
+    }
+    pub fn last_reason_code(&self) -> &'static str {
+        self.last_reason_code
+    }
+    pub fn window_costs(&self) -> [u128; 3] {
+        self.window_costs
+    }
+    pub fn last_window_costs(&self) -> [u128; 3] {
+        self.last_window_costs
+    }
+    pub fn window_ops(&self) -> u64 {
+        self.window_ops
+    }
+    pub fn production_window_cost(&self) -> u128 {
+        self.production_window_cost
+    }
+    pub fn last_production_window_cost(&self) -> u128 {
+        self.last_production_window_cost
+    }
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+    pub fn clear_pending(&mut self, key: &[u8]) {
+        self.pending.remove(key);
+    }
+    pub fn reset_counters(&mut self) {
+        self.switches = 0;
+    }
+}

@@ -135,3 +135,85 @@ Criterion 0.5.1 used 10 samples, 50 ms warm-up, and 120 ms measurement time per 
 | concurrent_stampede | GDSF-f1+Shadow | 80.533 µs | 49.669 Kelem/s |
 
 The expensive LLM trace illustrates why monetary cost can improve while hit ratio falls: LRU recorded 93 hits and 1,813,550 micro-USD of estimated recomputation; GDSF-f1 recorded 88 hits and 415,200 micro-USD. The shifting hot-set trace favors LRU in this run (77 misses versus GDSF-f1's 90). These are workload-specific outcomes, not general performance guarantees.
+
+## Realistic-capacity deterministic run (executed 2026-12-17)
+
+Run `cargo bench --bench workloads -- --realistic` to replay the fixed xorshift traces. Every policy receives the same operations and a **1,000-entry, 4 MiB logical capacity**. The LLM case uses 100,000 Zipfian requests over 5,000 ordinary keys plus a unique cold expensive call every 97th operation. The uniform case uses 100,000 requests over 5,000 keys, with 85% of requests in a 500-key hot region that shifts every 5,000 operations. The size/cost case uses 100,000 requests over 10,000 keys: half have 2,048-byte cheap values and half 32-byte expensive values. The phase case has 50,000 shifting requests, 50,000 LLM requests, and 50,000 shifting requests. LLM and shifting keys have distinct prefixes so a key's assigned economic cost does not change across phases.
+
+LRU, LFU, GDSF-f1, and GDSF-f0 use the direct cache. Adaptive uses the full `ServerState`, including the existing Shadow LRU, three additional metadata-only competitors, and attribution accounting. `Shadow LRU B` and `Adaptive B` are separate estimated metadata sizes at the end of a run, outside the logical production budget. Adaptive starts with LRU, evaluates every 2,000 reads, observes a 1,000-read switch cooldown, and requires at least a 3% windowed cost gain. Timings below are **one run** in milliseconds; they are not isolated controller overhead measurements.
+
+| Workload | Policy | Hits/misses | Hit rate | Est. cost µUSD | Evictions | Logical bytes | Shadow LRU B | Adaptive B | Switches | End policy | Elapsed ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| llm_mixed_100k | LRU | 73683/26317 | 73.68% | 192,145,150 | 25,317 | 199,411 | 0 | 0 | 0 | LRU | 68.50 |
+| llm_mixed_100k | LFU | 77817/22183 | 77.82% | 88,841,650 | 21,183 | 199,200 | 0 | 0 | 0 | LFU | 57.48 |
+| llm_mixed_100k | GDSF-f1 | 72203/27797 | 72.20% | 78,183,300 | 26,797 | 200,093 | 0 | 0 | 0 | GDSF-f1 | 63.21 |
+| llm_mixed_100k | GDSF-f0 | 77825/22175 | 77.83% | 88,841,250 | 21,175 | 199,196 | 0 | 0 | 0 | GDSF-f0 | 59.44 |
+| llm_mixed_100k | Adaptive | 72246/27754 | 72.25% | 79,929,400 | 26,754 | 200,091 | 71,580 | 287,051 | 1 | GDSF-f1 | 253.98 |
+| shifting_uniform_100k | LRU | 78777/21223 | 78.78% | 2,122,300 | 20,223 | 201,901 | 0 | 0 | 0 | LRU | 51.69 |
+| shifting_uniform_100k | LFU | 19112/80888 | 19.11% | 8,088,800 | 79,888 | 200,958 | 0 | 0 | 0 | LFU | 124.47 |
+| shifting_uniform_100k | GDSF-f1 | 70782/29218 | 70.78% | 2,921,800 | 28,218 | 201,961 | 0 | 0 | 0 | GDSF-f1 | 65.85 |
+| shifting_uniform_100k | GDSF-f0 | 20067/79933 | 20.07% | 7,993,300 | 78,933 | 201,121 | 0 | 0 | 0 | GDSF-f0 | 98.55 |
+| shifting_uniform_100k | Adaptive | 78722/21278 | 78.72% | 2,127,800 | 20,278 | 201,901 | 73,901 | 293,679 | 2 | LRU | 277.77 |
+| phase_change_150k | LRU | 115350/34650 | 76.90% | 103,810,250 | 33,650 | 201,882 | 0 | 0 | 0 | LRU | 98.91 |
+| phase_change_150k | LFU | 30835/119165 | 20.56% | 1,160,168,550 | 118,165 | 200,933 | 0 | 0 | 0 | LFU | 184.89 |
+| phase_change_150k | GDSF-f1 | 85078/64922 | 56.72% | 51,715,450 | 63,922 | 200,465 | 0 | 0 | 0 | GDSF-f1 | 142.28 |
+| phase_change_150k | GDSF-f0 | 42176/107824 | 28.12% | 599,459,350 | 106,824 | 200,926 | 0 | 0 | 0 | GDSF-f0 | 161.81 |
+| phase_change_150k | Adaptive | 114552/35448 | 76.37% | 50,162,650 | 34,448 | 201,882 | 73,882 | 291,827 | 4 | LRU | 882.62 |
+| size_cost_100k | LRU | 9979/90021 | 9.98% | 448,965,129 | 89,021 | 1,046,366 | 0 | 0 | 0 | LRU | 332.88 |
+| size_cost_100k | LFU | 9955/90045 | 9.96% | 449,065,143 | 89,045 | 1,129,025 | 0 | 0 | 0 | LFU | 245.31 |
+| size_cost_100k | GDSF-f1 | 9901/90099 | 9.90% | 404,669,637 | 89,099 | 179,581 | 0 | 0 | 0 | GDSF-f1 | 297.28 |
+| size_cost_100k | GDSF-f0 | 9957/90043 | 9.96% | 448,875,160 | 89,043 | 1,116,929 | 0 | 0 | 0 | GDSF-f0 | 210.38 |
+| size_cost_100k | Adaptive | 9906/90094 | 9.91% | 405,659,533 | 89,094 | 171,519 | 72,879 | 290,803 | 1 | GDSF-f1 | 1326.33 |
+
+### Phase-change detail (50,000 operations per phase)
+
+Each phase row is a delta from the same uninterrupted 150,000-operation run; memory and policy are the end-of-phase snapshot. `Switches` counts switches in that phase.
+
+| Workload | Policy | Hits/misses | Hit rate | Est. cost µUSD | Evictions | Logical bytes | Shadow LRU B | Adaptive B | Switches | End policy | Elapsed ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| phase_shift_first | LRU | 39358/10642 | 78.72% | 1,064,200 | 9,642 | 201,868 | 0 | 0 | 0 | LRU | 33.49 |
+| phase_llm_middle | LRU | 36624/13376 | 73.25% | 101,682,850 | 13,376 | 199,382 | 0 | 0 | 0 | LRU | 36.25 |
+| phase_shift_final | LRU | 39368/10632 | 78.74% | 1,063,200 | 10,632 | 201,882 | 0 | 0 | 0 | LRU | 29.18 |
+| phase_shift_first | LFU | 9046/40954 | 18.09% | 4,095,400 | 39,954 | 200,958 | 0 | 0 | 0 | LFU | 63.49 |
+| phase_llm_middle | LFU | 11764/38236 | 23.53% | 1,152,075,650 | 38,236 | 200,931 | 0 | 0 | 0 | LFU | 59.43 |
+| phase_shift_final | LFU | 10025/39975 | 20.05% | 3,997,500 | 39,975 | 200,933 | 0 | 0 | 0 | LFU | 61.96 |
+| phase_shift_first | GDSF-f1 | 35549/14451 | 71.10% | 1,445,100 | 13,451 | 201,949 | 0 | 0 | 0 | GDSF-f1 | 48.75 |
+| phase_llm_middle | GDSF-f1 | 36081/13919 | 72.16% | 46,615,150 | 13,919 | 200,008 | 0 | 0 | 0 | GDSF-f1 | 37.28 |
+| phase_shift_final | GDSF-f1 | 13448/36552 | 26.90% | 3,655,200 | 36,552 | 200,465 | 0 | 0 | 0 | GDSF-f1 | 56.26 |
+| phase_shift_first | GDSF-f0 | 10045/39955 | 20.09% | 3,995,500 | 38,955 | 201,127 | 0 | 0 | 0 | GDSF-f0 | 51.52 |
+| phase_llm_middle | GDSF-f0 | 23048/26952 | 46.10% | 591,372,150 | 26,952 | 200,843 | 0 | 0 | 0 | GDSF-f0 | 38.64 |
+| phase_shift_final | GDSF-f0 | 9083/40917 | 18.17% | 4,091,700 | 40,917 | 200,926 | 0 | 0 | 0 | GDSF-f0 | 71.66 |
+| phase_shift_first | Adaptive | 39303/10697 | 78.61% | 1,069,700 | 9,697 | 201,868 | 73,868 | 293,461 | 2 | LRU | 305.32 |
+| phase_llm_middle | Adaptive | 37000/13000 | 74.00% | 47,917,850 | 13,000 | 199,978 | 71,546 | 288,937 | 1 | GDSF-f1 | 261.06 |
+| phase_shift_final | Adaptive | 38249/11751 | 76.50% | 1,175,100 | 11,751 | 201,882 | 73,882 | 291,827 | 1 | LRU | 316.23 |
+
+The adaptive controller switched to GDSF-f1 in the mixed-cost middle phase and back to LRU in the final shifting phase. Its total phase-change estimated cost (50,162,650 µUSD) was lower than static GDSF-f1 (51,715,450 µUSD) and LRU (103,810,250 µUSD), but it did **not** match an oracle's best policy in every phase. In the final shifting phase it incurred 1,175,100 µUSD versus static LRU's 1,063,200 µUSD (10.5% more). On the standalone LLM run it incurred 79,929,400 µUSD versus static GDSF-f1's 78,183,300 µUSD (2.2% more). On the standalone shifting run it incurred 2,127,800 µUSD versus LRU's 2,122,300 µUSD (0.26% more). The standalone size/cost run likewise favored GDSF-f1 (404,669,637 µUSD) over Adaptive (405,659,533 µUSD).
+
+The adaptive path also costs CPU and metadata. In this single run it took 253.98 ms versus 63.21 ms for direct GDSF-f1 on LLM; 277.77 ms versus 51.69 ms for direct LRU on shifting; and 882.62 ms versus 98.91 ms for direct LRU on phase change. Those gaps include Shadow LRU and all `ServerState` accounting, as well as the three candidate indexes and controller. Adaptive held roughly 72–74 KiB of standard Shadow LRU metadata plus 288–294 KiB of candidate metadata in these end snapshots. These figures estimate logical metadata, not RSS. No network or external recomputation was measured.
+
+### Realistic-capacity Criterion timings
+
+Executed with `cargo bench --bench eviction -- 'realistic/' --noplot` on the same host. Criterion 0.5.1 used 10 samples, 20 ms warm-up, and 100 ms requested measurement per case. Because each full-trace iteration is longer than the requested measurement period, Criterion collected 10 whole iterations per case and warned that the target time was short. These are the middle estimates from that run, including trace replay but excluding trace generation. They differ from the single-run timings above, illustrating CPU/load sensitivity.
+
+| Workload | Policy | Time per full trace | Throughput |
+|---|---|---:|---:|
+| llm_mixed_100k | LRU | 79.362 ms | 1.2600 Melem/s |
+| llm_mixed_100k | LFU | 160.54 ms | 622.89 Kelem/s |
+| llm_mixed_100k | GDSF-f1 | 170.33 ms | 587.09 Kelem/s |
+| llm_mixed_100k | GDSF-f0 | 142.29 ms | 702.81 Kelem/s |
+| llm_mixed_100k | Adaptive | 631.11 ms | 158.45 Kelem/s |
+| shifting_uniform_100k | LRU | 67.907 ms | 1.4726 Melem/s |
+| shifting_uniform_100k | LFU | 119.72 ms | 835.27 Kelem/s |
+| shifting_uniform_100k | GDSF-f1 | 81.452 ms | 1.2277 Melem/s |
+| shifting_uniform_100k | GDSF-f0 | 174.66 ms | 572.54 Kelem/s |
+| shifting_uniform_100k | Adaptive | 473.01 ms | 211.41 Kelem/s |
+| phase_change_150k | LRU | 176.94 ms | 847.74 Kelem/s |
+| phase_change_150k | LFU | 183.71 ms | 816.51 Kelem/s |
+| phase_change_150k | GDSF-f1 | 132.01 ms | 1.1363 Melem/s |
+| phase_change_150k | GDSF-f0 | 241.78 ms | 620.40 Kelem/s |
+| phase_change_150k | Adaptive | 458.79 ms | 326.95 Kelem/s |
+| size_cost_100k | LRU | 266.75 ms | 374.88 Kelem/s |
+| size_cost_100k | LFU | 193.20 ms | 517.60 Kelem/s |
+| size_cost_100k | GDSF-f1 | 276.22 ms | 362.02 Kelem/s |
+| size_cost_100k | GDSF-f0 | 234.24 ms | 426.91 Kelem/s |
+| size_cost_100k | Adaptive | 967.33 ms | 103.38 Kelem/s |

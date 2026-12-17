@@ -60,6 +60,11 @@ impl<P: EvictionPolicy> Cache<P> {
     pub fn policy(&self) -> &P {
         &self.policy
     }
+    /// Re-index resident entries without touching values, costs, TTLs, or counters.
+    pub fn switch_adaptive(&mut self, kind: super::PolicyKind) -> bool {
+        let entries: Vec<_> = self.entries.values().cloned().collect();
+        self.policy.switch_adaptive(kind, &entries)
+    }
     pub fn entry_count(&self) -> usize {
         self.entries.len()
     }

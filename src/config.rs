@@ -6,6 +6,7 @@ use clap::{Parser, ValueEnum};
 pub enum PolicyChoice {
     Gdsf,
     Lru,
+    Adaptive,
 }
 
 #[derive(Debug, Parser)]
@@ -32,6 +33,12 @@ pub struct Cli {
     pub default_lease_timeout_ms: u64,
     #[arg(long, default_value_t = 50)]
     pub wait_retry_ms: u64,
+    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u64).range(1..))]
+    pub adaptive_window_ops: u64,
+    #[arg(long, default_value_t = 1000)]
+    pub adaptive_cooldown_ops: u64,
+    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u16).range(0..=10_000))]
+    pub adaptive_min_gain_bps: u16,
 }
 
 impl Cli {
@@ -45,6 +52,9 @@ impl Cli {
             ms_to_microusd: self.ms_to_microusd,
             default_lease_timeout_ms: self.default_lease_timeout_ms,
             wait_retry_ms: self.wait_retry_ms,
+            adaptive_window_ops: self.adaptive_window_ops,
+            adaptive_cooldown_ops: self.adaptive_cooldown_ops,
+            adaptive_min_gain_bps: self.adaptive_min_gain_bps,
             ..Default::default()
         }
     }

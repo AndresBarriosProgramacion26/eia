@@ -394,3 +394,340 @@ fn run_stampede_shadow(rounds: usize, waiters: usize, variant: Variant) -> Resul
         elapsed_ns: start.elapsed().as_nanos(),
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+pub enum RealVariant {
+    Lru,
+    Lfu,
+    Gdsf1,
+    Gdsf0,
+    Adaptive,
+}
+impl RealVariant {
+    pub const ALL: [Self; 5] = [
+        Self::Lru,
+        Self::Lfu,
+        Self::Gdsf1,
+        Self::Gdsf0,
+        Self::Adaptive,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lru => "LRU",
+            Self::Lfu => "LFU",
+            Self::Gdsf1 => "GDSF-f1",
+            Self::Gdsf0 => "GDSF-f0",
+            Self::Adaptive => "Adaptive",
+        }
+    }
+    fn policy(self) -> Box<dyn EvictionPolicy + Send> {
+        match self {
+            Self::Lru => Box::new(LruPolicy::new()),
+            Self::Lfu => Box::new(eia::engine::LfuPolicy::new()),
+            Self::Gdsf1 | Self::Gdsf0 => Box::new(GdsfPolicy::new()),
+            Self::Adaptive => Box::new(eia::engine::AdaptivePolicy::new()),
+        }
+    }
+    fn initial(self) -> u32 {
+        if matches!(self, Self::Gdsf0) { 0 } else { 1 }
+    }
+}
+
+pub const REAL_WORKLOADS: [&str; 4] = [
+    "llm_mixed_100k",
+    "shifting_uniform_100k",
+    "phase_change_150k",
+    "size_cost_100k",
+];
+fn zipf_5000(draw: u64) -> usize {
+    static CUMULATIVE: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    let cumulative = CUMULATIVE.get_or_init(|| {
+        let mut sum = 0u64;
+        (1..=5000)
+            .map(|rank| {
+                sum += 1_000_000 / rank;
+                sum
+            })
+            .collect()
+    });
+    let target = draw % cumulative.last().copied().unwrap();
+    cumulative.partition_point(|&prefix| prefix <= target)
+}
+fn realistic_operation(kind: &str, index: usize, phase_index: usize, random: u64) -> Operation {
+    let (key_id, size, cost) = match kind {
+        "llm_mixed_100k" => {
+            if index.is_multiple_of(97) {
+                (10_000 + index, 128, 60_000)
+            } else {
+                let id = zipf_5000(random);
+                (id, 128, if id < 300 { 50_000 } else { 50 })
+            }
+        }
+        "shifting_uniform_100k" => {
+            let epoch = (phase_index / 5000) % 10;
+            let id = if random % 100 < 85 {
+                epoch * 500 + (random as usize / 100) % 500
+            } else {
+                (random as usize / 100) % 5000
+            };
+            (id, 128, 100)
+        }
+        "size_cost_100k" => {
+            let id = (random % 10_000) as usize;
+            if id < 5000 {
+                (id, 2048, 1)
+            } else {
+                (id, 32, 10_000)
+            }
+        }
+        _ => unreachable!(),
+    };
+    let prefix = match kind {
+        "llm_mixed_100k" => "llm",
+        "shifting_uniform_100k" => "shift",
+        "size_cost_100k" => "size",
+        _ => unreachable!(),
+    };
+    Operation {
+        key: Bytes::from(format!("{prefix}:{key_id}")),
+        value: Bytes::from(vec![b'x'; size]),
+        cost,
+    }
+}
+pub fn realistic_trace(workload: &str) -> Vec<Operation> {
+    let ops = if workload == "phase_change_150k" {
+        150_000
+    } else {
+        100_000
+    };
+    let mut seed = 0x9e3779b97f4a7c15u64;
+    (0..ops)
+        .map(|i| {
+            let random = next(&mut seed);
+            if workload == "phase_change_150k" {
+                if i < 50_000 {
+                    realistic_operation("shifting_uniform_100k", i, i, random)
+                } else if i < 100_000 {
+                    realistic_operation("llm_mixed_100k", i - 50_000, i - 50_000, random)
+                } else {
+                    realistic_operation("shifting_uniform_100k", i, i - 100_000 + 25_000, random)
+                }
+            } else {
+                realistic_operation(workload, i, i, random)
+            }
+        })
+        .collect()
+}
+fn realistic_budget() -> CacheConfig {
+    CacheConfig {
+        max_entries: 1000,
+        max_bytes: 4 * 1024 * 1024,
+    }
+}
+#[derive(Debug)]
+#[allow(dead_code)] // The Criterion target measures the whole row without printing fields.
+pub struct RealRow {
+    pub hits: u64,
+    pub misses: u64,
+    pub cost: u128,
+    pub evictions: u64,
+    pub memory_bytes: usize,
+    pub shadow_metadata_bytes: usize,
+    pub adaptive_metadata_bytes: usize,
+    pub switches: u64,
+    pub active_policy: String,
+    pub elapsed_ns: u128,
+    pub checkpoints: Vec<RealCheckpoint>,
+}
+#[derive(Debug, Clone)]
+pub struct RealCheckpoint {
+    hits: u64,
+    misses: u64,
+    cost: u128,
+    evictions: u64,
+    memory_bytes: usize,
+    shadow_metadata_bytes: usize,
+    adaptive_metadata_bytes: usize,
+    switches: u64,
+    active_policy: String,
+    elapsed_ns: u128,
+}
+impl RealRow {
+    #[allow(dead_code)] // Only the deterministic runner prints CSV.
+    pub fn csv(&self, workload: &str, variant: RealVariant) -> String {
+        let ops = self.hits + self.misses;
+        let ratio = if ops == 0 {
+            0.0
+        } else {
+            self.hits as f64 * 100.0 / ops as f64
+        };
+        format!(
+            "{workload},{},{ops},{},{},{ratio:.2},{},{},{},{},{},{},{},{}",
+            variant.name(),
+            self.hits,
+            self.misses,
+            self.cost,
+            self.evictions,
+            self.memory_bytes,
+            self.shadow_metadata_bytes,
+            self.adaptive_metadata_bytes,
+            self.switches,
+            self.active_policy,
+            self.elapsed_ns
+        )
+    }
+    #[allow(dead_code)]
+    pub fn phase_csv(&self, variant: RealVariant) -> Vec<String> {
+        let mut previous = RealCheckpoint {
+            hits: 0,
+            misses: 0,
+            cost: 0,
+            evictions: 0,
+            memory_bytes: 0,
+            shadow_metadata_bytes: 0,
+            adaptive_metadata_bytes: 0,
+            switches: 0,
+            active_policy: String::new(),
+            elapsed_ns: 0,
+        };
+        self.checkpoints
+            .iter()
+            .enumerate()
+            .map(|(i, point)| {
+                let row = RealRow {
+                    hits: point.hits - previous.hits,
+                    misses: point.misses - previous.misses,
+                    cost: point.cost - previous.cost,
+                    evictions: point.evictions - previous.evictions,
+                    memory_bytes: point.memory_bytes,
+                    shadow_metadata_bytes: point.shadow_metadata_bytes,
+                    adaptive_metadata_bytes: point.adaptive_metadata_bytes,
+                    switches: point.switches - previous.switches,
+                    active_policy: point.active_policy.clone(),
+                    elapsed_ns: point.elapsed_ns - previous.elapsed_ns,
+                    checkpoints: Vec::new(),
+                };
+                previous = point.clone();
+                row.csv(
+                    ["phase_shift_first", "phase_llm_middle", "phase_shift_final"][i],
+                    variant,
+                )
+            })
+            .collect()
+    }
+}
+pub fn run_realistic(operations: &[Operation], variant: RealVariant) -> RealRow {
+    let now = Instant::now();
+    let start = Instant::now();
+    if matches!(variant, RealVariant::Adaptive) {
+        let config = StateConfig {
+            cache: realistic_budget(),
+            adaptive_window_ops: 2000,
+            adaptive_cooldown_ops: 1000,
+            adaptive_min_gain_bps: 300,
+            ..Default::default()
+        };
+        let mut state = ServerState::new(config, variant.policy(), LeaseCoordinator::with_seed(0));
+        let mut checkpoints = Vec::new();
+        for (i, op) in operations.iter().enumerate() {
+            if state.get(&op.key, now).is_none() {
+                state
+                    .set(
+                        op.key.clone(),
+                        op.value.clone(),
+                        CostInput {
+                            explicit_micro_usd: Some(op.cost),
+                            ..Default::default()
+                        },
+                        None,
+                        now,
+                    )
+                    .unwrap();
+            }
+            if operations.len() == 150_000 && (i + 1) % 50_000 == 0 {
+                let stats = state.stats();
+                let adaptive = state.adaptive().unwrap();
+                checkpoints.push(RealCheckpoint {
+                    hits: stats.production_hits,
+                    misses: stats.production_misses,
+                    cost: stats.production_cost_micro_usd,
+                    evictions: state.cache().evictions(),
+                    memory_bytes: state.cache().bytes_used(),
+                    shadow_metadata_bytes: stats.shadow_metadata_bytes,
+                    adaptive_metadata_bytes: adaptive.metadata_bytes(),
+                    switches: adaptive.switches(),
+                    active_policy: state.policy_name("ADAPTIVE").to_owned(),
+                    elapsed_ns: start.elapsed().as_nanos(),
+                });
+            }
+        }
+        let stats = state.stats();
+        let adaptive = state.adaptive().unwrap();
+        RealRow {
+            hits: stats.production_hits,
+            misses: stats.production_misses,
+            cost: stats.production_cost_micro_usd,
+            evictions: state.cache().evictions(),
+            memory_bytes: state.cache().bytes_used(),
+            shadow_metadata_bytes: stats.shadow_metadata_bytes,
+            adaptive_metadata_bytes: adaptive.metadata_bytes(),
+            switches: adaptive.switches(),
+            active_policy: state.policy_name("ADAPTIVE").to_owned(),
+            elapsed_ns: start.elapsed().as_nanos(),
+            checkpoints,
+        }
+    } else {
+        let mut cache =
+            Cache::with_initial_freq(realistic_budget(), variant.policy(), variant.initial());
+        let mut hits = 0u64;
+        let mut misses = 0u64;
+        let mut cost = 0u128;
+        let mut checkpoints = Vec::new();
+        for (i, op) in operations.iter().enumerate() {
+            if cache.get(&op.key, now).is_some() {
+                hits += 1;
+            } else {
+                misses += 1;
+                cost = cost.saturating_add(op.cost as u128);
+                cache
+                    .put_at(
+                        op.key.clone(),
+                        op.value.clone(),
+                        PutOptions {
+                            cost: eia::economics::Cost { micro_usd: op.cost },
+                            ..Default::default()
+                        },
+                        now,
+                    )
+                    .unwrap();
+            }
+            if operations.len() == 150_000 && (i + 1) % 50_000 == 0 {
+                checkpoints.push(RealCheckpoint {
+                    hits,
+                    misses,
+                    cost,
+                    evictions: cache.evictions(),
+                    memory_bytes: cache.bytes_used(),
+                    shadow_metadata_bytes: 0,
+                    adaptive_metadata_bytes: 0,
+                    switches: 0,
+                    active_policy: variant.name().to_owned(),
+                    elapsed_ns: start.elapsed().as_nanos(),
+                });
+            }
+        }
+        RealRow {
+            hits,
+            misses,
+            cost,
+            evictions: cache.evictions(),
+            memory_bytes: cache.bytes_used(),
+            shadow_metadata_bytes: 0,
+            adaptive_metadata_bytes: 0,
+            switches: 0,
+            active_policy: variant.name().to_owned(),
+            elapsed_ns: start.elapsed().as_nanos(),
+            checkpoints,
+        }
+    }
+}

@@ -186,8 +186,12 @@ fn execute<P: EvictionPolicy>(
         "INFO" => {
             arity(a, 1, 1)?;
             let stats = state.stats();
+            let active = state.policy_name(policy);
+            let adaptive_info = state.adaptive().map(|controller| format!(
+                "adaptive_switches_total:{}\r\nadaptive_last_switch_reason:{}\r\nadaptive_lru_window_cost_micro_usd:{}\r\nadaptive_lfu_window_cost_micro_usd:{}\r\nadaptive_gdsf_f1_window_cost_micro_usd:{}\r\nadaptive_metadata_bytes:{}\r\n",
+                controller.switches(), controller.last_reason(), controller.window_costs()[0], controller.window_costs()[1], controller.window_costs()[2], controller.metadata_bytes())).unwrap_or_default();
             Ok(Frame::bulk(format!(
-                "# Server\r\nname:EIA\r\npolicy:{policy}\r\n# Memory\r\nentries:{}\r\nused_memory:{}\r\nshadow_metadata_bytes:{}\r\n",
+                "# Server\r\nname:EIA\r\npolicy:{active}\r\n{adaptive_info}# Memory\r\nentries:{}\r\nused_memory:{}\r\nshadow_metadata_bytes:{}\r\n",
                 state.cache().entry_count(),
                 stats.production_bytes,
                 stats.shadow_metadata_bytes
@@ -269,9 +273,7 @@ fn execute<P: EvictionPolicy>(
             })
         }
         "COST.STATS" => match a.len() {
-            1 => Ok(Frame::bulk(
-                stats::current_json(&state.stats(), policy).to_string(),
-            )),
+            1 => Ok(Frame::bulk(stats::state_json(state, policy).to_string())),
             2 if a[1].eq_ignore_ascii_case(b"RESET") => {
                 stats::reset(state);
                 Ok(ok())

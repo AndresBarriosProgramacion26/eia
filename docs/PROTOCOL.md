@@ -14,7 +14,7 @@ Only the commands below are implemented. `COST.*` and `CACHE.LEASE.*` are **EIA 
 | `EXPIRE key seconds` | integer 1 or 0 | `seconds <= 0` deletes immediately and invalidates a lease even if key absent. |
 | `TTL key` | integer seconds, `-1`, or `-2` | `-1` means no TTL; `-2` means missing or expired. Remaining seconds are rounded down. |
 | `FLUSHDB` | `+OK` | Clears Production, Shadow, active leases, and pending misses. |
-| `INFO` | bulk text | Includes EIA, policy, entry and memory summary. |
+| `INFO` | bulk text | Includes EIA, current active policy, entry and memory summary; adaptive mode adds switch count, last reason, candidate window costs, and metadata bytes. |
 | `COST.CLASS.SET name micro_usd` | `+OK` or `-ERR` | Sets a class for subsequent writes. |
 | `COST.CLASS.GET name` | bulk JSON or null | JSON contains `name` and `micro_usd`. |
 | `COST.CLASS.LIST` | bulk JSON array | Sorted by class name. |
@@ -22,7 +22,7 @@ Only the commands below are implemented. `COST.*` and `CACHE.LEASE.*` are **EIA 
 | `CACHE.LEASE.COMMIT key token val [EX sec \| PX ms] [CLASS name] [COST_MICROUSD n \| COST_MS n]` | `+OK` or `-ERR` | Exact unexpired token required. Observed fill latency is recorded on success. |
 | `CACHE.LEASE.RELEASE key token` | `+OK` or `-ERR` | Exact token required. |
 | `CACHE.LEASE.STATUS key` | RESP2 array | `["NONE"]` or `["ACTIVE", remaining_ms, coalesced_waits]`; never includes token. |
-| `COST.STATS` | bulk JSON | Live counters, costs, ratios, savings, and memory. |
+| `COST.STATS` | bulk JSON | Live counters, costs, ratios, savings, and memory. Adaptive mode adds an `adaptive` object with active policy, switch count/reason, current and last window micro-USD costs, metadata bytes, and pending count. |
 | `COST.STATS RESET` | `+OK` | Resets counters only; preserves entries, classes, active leases, and pending attribution. |
 | `COST.STATS CLASSES` | bulk JSON array | Class definitions with current entry and byte usage. |
 | `COST.STATS TOPKEYS [limit]` | bulk JSON array | Default 10; sorted by entry cost descending, then key ascending. |
@@ -32,3 +32,5 @@ Costs are unsigned integer micro-USD. `COST_MS` is telemetry only unless `--ms-t
 `COST.STATS` returns exact integer `*_micro_usd` values alongside decimal USD strings. Ratios are computed for presentation and are `0.0` when their denominator is zero. `TOPKEYS` renders binary keys with lossy UTF-8 replacement in JSON; storage and RESP key matching remain binary-safe.
 
 The metrics listener accepts `GET /metrics` over HTTP/1.0 or HTTP/1.1 and returns Prometheus `text/plain; version=0.0.4`. Other paths return 404. Headers are limited to 8 KiB and 2 seconds; malformed or oversized headers return 400.
+
+Server flags include `--eviction-policy gdsf|lru|adaptive`. Adaptive starts with LRU and requires `--initial-freq 1`. Its `--adaptive-window-ops` default is 2000 (positive), `--adaptive-cooldown-ops` default is 1000, and `--adaptive-min-gain-bps` default is 300 (range 0–10000). Adaptive `/metrics` adds `eia_active_policy{policy="..."}`, `eia_adaptive_last_switch_info{reason="..."}` (bounded reason codes), `eia_active_policy_switches_total`, `eia_adaptive_metadata_bytes_current`, `eia_adaptive_production_window_cost_micro_usd`, and gauges `eia_adaptive_lru_window_cost_micro_usd`, `eia_adaptive_lfu_window_cost_micro_usd`, and `eia_adaptive_gdsf_f1_window_cost_micro_usd`. All financial gauges are integer micro-USD.

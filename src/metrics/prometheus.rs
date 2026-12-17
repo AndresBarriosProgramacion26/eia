@@ -95,6 +95,22 @@ pub fn render(state: &DynState) -> String {
     for (name, kind, value) in values {
         output.push_str(&format!("# TYPE {name} {kind}\n{name} {value}\n"));
     }
+    if let Some(adaptive) = guard.adaptive() {
+        output.push_str(&format!(
+            "# TYPE eia_active_policy gauge\neia_active_policy{{policy=\"{}\"}} 1\n",
+            guard.policy_name("ADAPTIVE")
+        ));
+        output.push_str(&format!("# TYPE eia_adaptive_last_switch_info gauge\neia_adaptive_last_switch_info{{reason=\"{}\"}} 1\n", adaptive.last_reason_code()));
+        output.push_str(&format!("# TYPE eia_active_policy_switches_total counter\neia_active_policy_switches_total {}\n", adaptive.switches()));
+        output.push_str(&format!("# TYPE eia_adaptive_metadata_bytes_current gauge\neia_adaptive_metadata_bytes_current {}\n", adaptive.metadata_bytes()));
+        output.push_str(&format!("# TYPE eia_adaptive_production_window_cost_micro_usd gauge\neia_adaptive_production_window_cost_micro_usd {}\n", adaptive.production_window_cost()));
+        for (name, cost) in ["lru", "lfu", "gdsf_f1"]
+            .into_iter()
+            .zip(adaptive.window_costs())
+        {
+            output.push_str(&format!("# TYPE eia_adaptive_{name}_window_cost_micro_usd gauge\neia_adaptive_{name}_window_cost_micro_usd {cost}\n"));
+        }
+    }
     output
 }
 

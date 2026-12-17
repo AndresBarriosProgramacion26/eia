@@ -51,6 +51,25 @@ pub fn current_json(stats: &CostStats, policy: &str) -> Value {
     })
 }
 
+pub fn state_json<P: EvictionPolicy>(state: &ServerState<P>, configured_policy: &str) -> Value {
+    let mut value = current_json(&state.stats(), state.policy_name(configured_policy));
+    if let Some(adaptive) = state.adaptive() {
+        value["adaptive"] = json!({
+            "active_policy": state.policy_name(configured_policy),
+            "switches_total": adaptive.switches(),
+            "last_switch_reason": adaptive.last_reason(),
+            "window_ops": adaptive.window_ops(),
+            "production_window_cost_micro_usd": adaptive.production_window_cost(),
+            "last_production_window_cost_micro_usd": adaptive.last_production_window_cost(),
+            "window_cost_micro_usd": {"lru":adaptive.window_costs()[0], "lfu":adaptive.window_costs()[1], "gdsf_f1":adaptive.window_costs()[2]},
+            "last_window_cost_micro_usd": {"lru":adaptive.last_window_costs()[0], "lfu":adaptive.last_window_costs()[1], "gdsf_f1":adaptive.last_window_costs()[2]},
+            "metadata_bytes": adaptive.metadata_bytes(),
+            "pending_misses": adaptive.pending_count()
+        });
+    }
+    value
+}
+
 pub fn class_json(class: &CostClass) -> Value {
     json!({"name":class.name,"micro_usd":class.micro_usd})
 }

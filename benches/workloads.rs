@@ -1,23 +1,43 @@
 mod support;
-use support::{Variant, WORKLOADS, run_stampede, run_trace, trace};
+use support::{
+    REAL_WORKLOADS, RealVariant, Variant, WORKLOADS, realistic_trace, run_realistic, run_stampede,
+    run_trace, trace,
+};
 
 fn main() {
     let args: Vec<String> = std::env::args()
         .skip(1)
         .filter(|arg| arg != "--bench")
         .collect();
-    let large = match args.as_slice() {
-        [] => false,
-        [flag] if flag == "--large" => true,
+    let mode = match args.as_slice() {
+        [] => "default",
+        [flag] if flag == "--large" => "large",
+        [flag] if flag == "--realistic" => "realistic",
         _ => {
-            eprintln!("usage: workloads [--large]");
+            eprintln!("usage: workloads [--large|--realistic]");
             std::process::exit(2);
         }
     };
+    if mode == "realistic" {
+        println!(
+            "workload,variant,ops,hits,misses,hit_rate_pct,estimated_cost_micro_usd,evictions,memory_bytes,shadow_metadata_bytes,adaptive_metadata_bytes,switches,active_policy,elapsed_ns"
+        );
+        for workload in REAL_WORKLOADS {
+            let operations = realistic_trace(workload);
+            for variant in RealVariant::ALL {
+                let row = run_realistic(&operations, variant);
+                println!("{}", row.csv(workload, variant));
+                for phase in row.phase_csv(variant) {
+                    println!("{phase}");
+                }
+            }
+        }
+        return;
+    }
     println!(
         "workload,variant,ops,hits,misses,hit_ratio,estimated_cost_micro_usd,evictions,memory_bytes,shadow_metadata_bytes,stampede_avoided_micro_usd,elapsed_ns,throughput_ops_s,latency_us_per_op"
     );
-    if large {
+    if mode == "large" {
         for workload in ["expensive_llm", "shifting_hot_set"] {
             let operations = trace(workload, 20_000);
             for variant in Variant::ALL {
