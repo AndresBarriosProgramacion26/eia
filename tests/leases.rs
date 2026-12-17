@@ -1,8 +1,8 @@
 use bytes::Bytes;
-use eza::economics::CostInput;
-use eza::engine::{CacheConfig, GdsfPolicy};
-use eza::lease::{LeaseCoordinator, LeaseError, LeaseStatus};
-use eza::state::{AcquireResult, ServerState, StateConfig, StateError};
+use eia::economics::CostInput;
+use eia::engine::{CacheConfig, GdsfPolicy};
+use eia::lease::{LeaseCoordinator, LeaseError, LeaseStatus};
+use eia::state::{AcquireResult, ServerState, StateConfig, StateError};
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -316,7 +316,7 @@ fn token_monotonicity_exhaustion_and_seed_checks() {
     let mut coordinator = LeaseCoordinator::with_seed(u64::MAX - 1);
     assert_eq!(
         coordinator.acquire(b("a"), now, 10).unwrap(),
-        eza::lease::LeaseGrant::Lease {
+        eia::lease::LeaseGrant::Lease {
             token: u64::MAX,
             expires_ms: 10
         }
@@ -381,7 +381,7 @@ fn concurrent_acquire_has_one_lease_and_rest_wait() {
 #[test]
 fn background_sweeper_prunes_expired_state() {
     let shared = Arc::new(Mutex::new(state(2, 1000, 0)));
-    let worker = eza::state::start_sweeper(&shared, Duration::from_millis(2));
+    let worker = eia::state::start_sweeper(&shared, Duration::from_millis(2));
     let now = Instant::now();
     {
         let mut guard = shared.lock().unwrap();

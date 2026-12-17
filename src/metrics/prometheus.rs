@@ -16,77 +16,77 @@ pub fn render(state: &DynState) -> String {
     let stats = guard.stats();
     let values = [
         (
-            "eza_production_hits_total",
+            "eia_production_hits_total",
             "counter",
             stats.production_hits.to_string(),
         ),
         (
-            "eza_production_misses_total",
+            "eia_production_misses_total",
             "counter",
             stats.production_misses.to_string(),
         ),
         (
-            "eza_shadow_lru_hits_total",
+            "eia_shadow_lru_hits_total",
             "counter",
             stats.shadow_lru_hits.to_string(),
         ),
         (
-            "eza_shadow_lru_misses_total",
+            "eia_shadow_lru_misses_total",
             "counter",
             stats.shadow_lru_misses.to_string(),
         ),
         (
-            "eza_production_cost_micro_usd_total",
+            "eia_production_cost_micro_usd_total",
             "counter",
             stats.production_cost_micro_usd.to_string(),
         ),
         (
-            "eza_shadow_lru_cost_micro_usd_total",
+            "eia_shadow_lru_cost_micro_usd_total",
             "counter",
             stats.shadow_lru_cost_micro_usd.to_string(),
         ),
         (
-            "eza_eviction_savings_micro_usd",
+            "eia_eviction_savings_micro_usd",
             "gauge",
             stats.eviction_savings_micro_usd.to_string(),
         ),
         (
-            "eza_stampede_avoided_micro_usd_total",
+            "eia_stampede_avoided_micro_usd_total",
             "counter",
             stats.stampede_avoided_micro_usd.to_string(),
         ),
         (
-            "eza_coalesced_waits_total",
+            "eia_coalesced_waits_total",
             "counter",
             stats.coalesced_waits.to_string(),
         ),
         (
-            "eza_evictions_total",
+            "eia_evictions_total",
             "counter",
             guard.cache().evictions().to_string(),
         ),
         (
-            "eza_expirations_total",
+            "eia_expirations_total",
             "counter",
             guard.cache().expirations().to_string(),
         ),
         (
-            "eza_entries_current",
+            "eia_entries_current",
             "gauge",
             guard.cache().entry_count().to_string(),
         ),
         (
-            "eza_memory_bytes_current",
+            "eia_memory_bytes_current",
             "gauge",
             stats.production_bytes.to_string(),
         ),
         (
-            "eza_shadow_metadata_bytes_current",
+            "eia_shadow_metadata_bytes_current",
             "gauge",
             stats.shadow_metadata_bytes.to_string(),
         ),
         (
-            "eza_active_leases_current",
+            "eia_active_leases_current",
             "gauge",
             guard.active_lease_count().to_string(),
         ),

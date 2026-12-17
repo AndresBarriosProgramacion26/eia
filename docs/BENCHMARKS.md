@@ -1,4 +1,4 @@
-# EZÃ benchmarks
+# EIA benchmarks
 
 These are executed measurements from 2026-12-17 (UTC) on Linux 7.2.15+kali-amd64, x86_64, 12th Gen Intel Core i3-1215U (8 logical CPUs), 7.5 GiB RAM, `rustc 1.100.1`. Timings vary with system load.
 

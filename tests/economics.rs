@@ -1,6 +1,6 @@
 use bytes::Bytes;
-use eza::economics::{Cost, CostClasses, CostError, CostInput, resolve_cost};
-use eza::engine::{Cache, CacheConfig, GdsfPolicy, PutOptions};
+use eia::economics::{Cost, CostClasses, CostError, CostInput, resolve_cost};
+use eia::engine::{Cache, CacheConfig, GdsfPolicy, PutOptions};
 
 #[test]
 fn integer_resolution_precedence_and_telemetry() {
@@ -140,7 +140,7 @@ fn class_snapshot_survives_registry_update_and_priority_stays_fixed() {
 
 #[test]
 fn signed_savings_saturates_without_cast_wrap() {
-    let mut stats = eza::economics::CostStats {
+    let mut stats = eia::economics::CostStats {
         shadow_lru_cost_micro_usd: u128::MAX,
         production_cost_micro_usd: u128::MAX - 9,
         ..Default::default()
@@ -158,9 +158,9 @@ fn signed_savings_saturates_without_cast_wrap() {
 
 #[test]
 fn state_writes_snapshot_class_and_ms_telemetry() {
-    use eza::engine::{CacheConfig, GdsfPolicy};
-    use eza::lease::LeaseCoordinator;
-    use eza::state::{ServerState, StateConfig};
+    use eia::engine::{CacheConfig, GdsfPolicy};
+    use eia::lease::LeaseCoordinator;
+    use eia::state::{ServerState, StateConfig};
     use std::time::Instant;
     let now = Instant::now();
     let cfg = StateConfig {
@@ -226,7 +226,7 @@ fn state_writes_snapshot_class_and_ms_telemetry() {
 
 #[test]
 fn stats_json_keeps_exact_integers_and_zero_denominators() {
-    use eza::economics::{CostStats, stats::current_json};
+    use eia::economics::{CostStats, stats::current_json};
     let empty = current_json(&CostStats::default(), "GDSF");
     assert_eq!(empty["production"]["hit_ratio"], 0.0);
     assert_eq!(empty["production"]["miss_ratio"], 0.0);
@@ -263,9 +263,9 @@ fn stats_json_keeps_exact_integers_and_zero_denominators() {
 
 #[test]
 fn auto_cost_conversion_and_stampede_are_separate_from_eviction_savings() {
-    use eza::engine::{CacheConfig, GdsfPolicy};
-    use eza::lease::LeaseCoordinator;
-    use eza::state::{AcquireResult, ServerState, StateConfig};
+    use eia::engine::{CacheConfig, GdsfPolicy};
+    use eia::lease::LeaseCoordinator;
+    use eia::state::{AcquireResult, ServerState, StateConfig};
     use std::time::{Duration, Instant};
     let now = Instant::now();
     let cfg = StateConfig {
@@ -329,10 +329,10 @@ fn auto_cost_conversion_and_stampede_are_separate_from_eviction_savings() {
 
 #[test]
 fn metrics_expose_negative_savings_as_gauge_and_reset_only_counters() {
-    use eza::engine::{CacheConfig, EvictionPolicy, GdsfPolicy};
-    use eza::lease::LeaseCoordinator;
-    use eza::server::DynState;
-    use eza::state::{ServerState, StateConfig};
+    use eia::engine::{CacheConfig, EvictionPolicy, GdsfPolicy};
+    use eia::lease::LeaseCoordinator;
+    use eia::server::DynState;
+    use eia::state::{ServerState, StateConfig};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
     let cfg = StateConfig {
@@ -393,16 +393,16 @@ fn metrics_expose_negative_savings_as_gauge_and_reset_only_counters() {
             .unwrap();
         assert_eq!(state.stats().eviction_savings_micro_usd, -9);
     }
-    let metrics = eza::metrics::render(&shared);
-    assert!(metrics.contains("# TYPE eza_eviction_savings_micro_usd gauge\n"));
-    assert!(metrics.contains("eza_eviction_savings_micro_usd -9\n"));
-    assert!(metrics.contains("eza_evictions_total 2\n"));
+    let metrics = eia::metrics::render(&shared);
+    assert!(metrics.contains("# TYPE eia_eviction_savings_micro_usd gauge\n"));
+    assert!(metrics.contains("eia_eviction_savings_micro_usd -9\n"));
+    assert!(metrics.contains("eia_evictions_total 2\n"));
     {
         let mut state = shared.lock().unwrap();
         state.reset_stats();
         assert_eq!(state.cache().entry_count(), 2);
     }
-    let reset = eza::metrics::render(&shared);
-    assert!(reset.contains("eza_evictions_total 0\n"));
-    assert!(reset.contains("eza_entries_current 2\n"));
+    let reset = eia::metrics::render(&shared);
+    assert!(reset.contains("eia_evictions_total 0\n"));
+    assert!(reset.contains("eia_entries_current 2\n"));
 }

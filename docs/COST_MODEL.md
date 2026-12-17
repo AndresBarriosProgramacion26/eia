@@ -1,4 +1,4 @@
-# EZÃ cost model
+# EIA cost model
 
 All stored costs and accumulated financial totals are integer micro-USD. Each entry snapshots its resolved `Cost { micro_usd: u64 }` and optional class name at write time. Updating a named class changes subsequent SETs and lease commits only; existing entry costs and GDSF priorities do not change retroactively. An explicit class name must resolve even if `COST_MICROUSD` overrides its amount.
 

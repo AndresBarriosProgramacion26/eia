@@ -1,10 +1,10 @@
 use bytes::{Buf, Bytes, BytesMut};
-use eza::engine::CacheConfig;
-use eza::engine::{EvictionPolicy, GdsfPolicy};
-use eza::lease::LeaseCoordinator;
-use eza::protocol::{Frame, encode, parse_frame};
-use eza::server::{DynState, run};
-use eza::state::{ServerState, StateConfig};
+use eia::engine::CacheConfig;
+use eia::engine::{EvictionPolicy, GdsfPolicy};
+use eia::lease::LeaseCoordinator;
+use eia::protocol::{Frame, encode, parse_frame};
+use eia::server::{DynState, run};
+use eia::state::{ServerState, StateConfig};
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -151,7 +151,7 @@ async fn standard_commands_and_ttl() {
     assert_eq!(c.call(&["GET", "b"]).await, Frame::Bulk(None));
     let info = c.call(&["INFO"]).await;
     assert!(
-        matches!(info,Frame::Bulk(Some(ref data)) if String::from_utf8_lossy(data).contains("EZÃ"))
+        matches!(info,Frame::Bulk(Some(ref data)) if String::from_utf8_lossy(data).contains("EIA"))
     );
     assert_eq!(c.call(&["FLUSHDB"]).await, Frame::simple("OK"));
     assert_eq!(c.call(&["EXISTS", "a", "b"]).await, Frame::Integer(0));
@@ -441,9 +441,9 @@ fn resp2_frame_roundtrip_and_partial_parser() {
 #[test]
 fn cli_accepts_all_phase_five_flags() {
     use clap::Parser;
-    use eza::config::{Cli, PolicyChoice};
+    use eia::config::{Cli, PolicyChoice};
     let cli = Cli::try_parse_from([
-        "eza",
+        "eia",
         "--host",
         "0.0.0.0",
         "--port",
@@ -475,7 +475,7 @@ fn cli_accepts_all_phase_five_flags() {
     assert_eq!(cli.state_config().ms_to_microusd, Some(8));
     assert_eq!(cli.state_config().default_lease_timeout_ms, 100);
     assert_eq!(cli.state_config().wait_retry_ms, 20);
-    assert!(Cli::try_parse_from(["eza", "--initial-freq", "2"]).is_err());
+    assert!(Cli::try_parse_from(["eia", "--initial-freq", "2"]).is_err());
 }
 
 #[tokio::test]
@@ -534,7 +534,7 @@ async fn metrics_endpoint_status_content_type_values_and_404() {
     let addr = listener.local_addr().unwrap();
     let state = Arc::clone(&server.state);
     let metrics = tokio::spawn(async move {
-        eza::metrics::run(listener, state).await.unwrap();
+        eia::metrics::run(listener, state).await.unwrap();
     });
     let mut c = Client::connect(server.addr).await;
     assert_eq!(c.call(&["GET", "k"]).await, Frame::Bulk(None));
@@ -554,33 +554,33 @@ async fn metrics_endpoint_status_content_type_values_and_404() {
     assert!(response.contains("Content-Type: text/plain; version=0.0.4\r\n"));
     let body = response.split("\r\n\r\n").nth(1).unwrap();
     let names = [
-        "eza_production_hits_total",
-        "eza_production_misses_total",
-        "eza_shadow_lru_hits_total",
-        "eza_shadow_lru_misses_total",
-        "eza_production_cost_micro_usd_total",
-        "eza_shadow_lru_cost_micro_usd_total",
-        "eza_eviction_savings_micro_usd",
-        "eza_stampede_avoided_micro_usd_total",
-        "eza_coalesced_waits_total",
-        "eza_evictions_total",
-        "eza_expirations_total",
-        "eza_entries_current",
-        "eza_memory_bytes_current",
-        "eza_shadow_metadata_bytes_current",
-        "eza_active_leases_current",
+        "eia_production_hits_total",
+        "eia_production_misses_total",
+        "eia_shadow_lru_hits_total",
+        "eia_shadow_lru_misses_total",
+        "eia_production_cost_micro_usd_total",
+        "eia_shadow_lru_cost_micro_usd_total",
+        "eia_eviction_savings_micro_usd",
+        "eia_stampede_avoided_micro_usd_total",
+        "eia_coalesced_waits_total",
+        "eia_evictions_total",
+        "eia_expirations_total",
+        "eia_entries_current",
+        "eia_memory_bytes_current",
+        "eia_shadow_metadata_bytes_current",
+        "eia_active_leases_current",
     ];
     for name in names {
         assert!(body.contains(&format!("{name} ")), "missing {name}");
     }
-    assert!(body.contains("# TYPE eza_eviction_savings_micro_usd gauge\n"));
-    assert!(body.contains("eza_production_misses_total 2\n"));
-    assert!(body.contains("eza_production_cost_micro_usd_total 7\n"));
-    assert!(body.contains("eza_stampede_avoided_micro_usd_total 7\n"));
-    assert!(body.contains("eza_coalesced_waits_total 1\n"));
-    assert!(body.contains("eza_entries_current 1\n"));
-    assert!(body.contains("eza_memory_bytes_current 66\n"));
-    assert!(body.contains("eza_active_leases_current 0\n"));
+    assert!(body.contains("# TYPE eia_eviction_savings_micro_usd gauge\n"));
+    assert!(body.contains("eia_production_misses_total 2\n"));
+    assert!(body.contains("eia_production_cost_micro_usd_total 7\n"));
+    assert!(body.contains("eia_stampede_avoided_micro_usd_total 7\n"));
+    assert!(body.contains("eia_coalesced_waits_total 1\n"));
+    assert!(body.contains("eia_entries_current 1\n"));
+    assert!(body.contains("eia_memory_bytes_current 66\n"));
+    assert!(body.contains("eia_active_leases_current 0\n"));
     assert!(
         http(addr, b"GET /other HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await

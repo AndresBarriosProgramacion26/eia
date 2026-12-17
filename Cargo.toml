@@ -1,10 +1,10 @@
 [package]
-name = "eza"
+name = "eia"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/shayen71421/eza"
-description = "EZÃ economic in-memory cache"
+repository = "https://github.com/shayen71421/eia"
+description = "EIA economic in-memory cache"
 autobenches = false
 
 [dependencies]

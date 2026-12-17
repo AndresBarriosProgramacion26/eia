@@ -1,9 +1,9 @@
 use clap::Parser;
-use eza::config::{Cli, PolicyChoice};
-use eza::engine::{EvictionPolicy, GdsfPolicy, LruPolicy};
-use eza::lease::LeaseCoordinator;
-use eza::server::{DynState, run};
-use eza::state::ServerState;
+use eia::config::{Cli, PolicyChoice};
+use eia::engine::{EvictionPolicy, GdsfPolicy, LruPolicy};
+use eia::lease::LeaseCoordinator;
+use eia::server::{DynState, run};
+use eia::state::ServerState;
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
@@ -30,11 +30,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )));
     let listener = TcpListener::bind((cli.host.as_str(), cli.port)).await?;
     let metrics_listener = TcpListener::bind((cli.host.as_str(), cli.metrics_port)).await?;
-    tracing::info!(address = %listener.local_addr()?, "EZÃ listening");
-    tracing::info!(address = %metrics_listener.local_addr()?, "EZÃ metrics listening");
+    tracing::info!(address = %listener.local_addr()?, "EIA listening");
+    tracing::info!(address = %metrics_listener.local_addr()?, "EIA metrics listening");
     tokio::try_join!(
         run(listener, Arc::clone(&state), name.to_owned()),
-        eza::metrics::run(metrics_listener, state)
+        eia::metrics::run(metrics_listener, state)
     )?;
     Ok(())
 }

@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use eza::engine::{
+use eia::engine::{
     AdmissionError, Cache, CacheConfig, ENTRY_OVERHEAD, LruPolicy, PutOptions, entry_size,
 };
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ fn cache(entries: usize, bytes: usize) -> Cache<LruPolicy> {
         LruPolicy::new(),
     )
 }
-fn put(c: &mut Cache<LruPolicy>, k: &str, v: &str) -> Vec<eza::engine::Entry> {
+fn put(c: &mut Cache<LruPolicy>, k: &str, v: &str) -> Vec<eia::engine::Entry> {
     c.put(b(k), b(v), PutOptions::default()).unwrap()
 }
 

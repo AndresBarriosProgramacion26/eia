@@ -1,8 +1,8 @@
-# EZÃ protocol
+# EIA protocol
 
-EZÃ accepts RESP2 arrays of bulk or simple strings as commands. Command names and option flags are case-insensitive; key and value bytes are binary-safe. Replies are RESP2 simple strings (`+`), bulk strings (`$`), integers (`:`), arrays (`*`), null bulk strings (`$-1`), or `-ERR` errors. Fragmented requests and multiple pipelined requests on one connection are supported. Malformed framing receives `-ERR` and closes the connection. Array count is limited to 1,024, bulk length to 16 MiB, and nesting to 16.
+EIA accepts RESP2 arrays of bulk or simple strings as commands. Command names and option flags are case-insensitive; key and value bytes are binary-safe. Replies are RESP2 simple strings (`+`), bulk strings (`$`), integers (`:`), arrays (`*`), null bulk strings (`$-1`), or `-ERR` errors. Fragmented requests and multiple pipelined requests on one connection are supported. Malformed framing receives `-ERR` and closes the connection. Array count is limited to 1,024, bulk length to 16 MiB, and nesting to 16.
 
-Only the commands below are implemented. `COST.*` and `CACHE.LEASE.*` are **EZÃ extensions**, not standard Redis commands.
+Only the commands below are implemented. `COST.*` and `CACHE.LEASE.*` are **EIA extensions**, not standard Redis commands.
 
 | Command | Reply | Notes |
 |---|---|---|
@@ -14,7 +14,7 @@ Only the commands below are implemented. `COST.*` and `CACHE.LEASE.*` are **EZÃ
 | `EXPIRE key seconds` | integer 1 or 0 | `seconds <= 0` deletes immediately and invalidates a lease even if key absent. |
 | `TTL key` | integer seconds, `-1`, or `-2` | `-1` means no TTL; `-2` means missing or expired. Remaining seconds are rounded down. |
 | `FLUSHDB` | `+OK` | Clears Production, Shadow, active leases, and pending misses. |
-| `INFO` | bulk text | Includes EZÃ, policy, entry and memory summary. |
+| `INFO` | bulk text | Includes EIA, policy, entry and memory summary. |
 | `COST.CLASS.SET name micro_usd` | `+OK` or `-ERR` | Sets a class for subsequent writes. |
 | `COST.CLASS.GET name` | bulk JSON or null | JSON contains `name` and `micro_usd`. |
 | `COST.CLASS.LIST` | bulk JSON array | Sorted by class name. |

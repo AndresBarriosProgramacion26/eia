@@ -1,6 +1,6 @@
 use bytes::Bytes;
-use eza::economics::Cost;
-use eza::engine::{
+use eia::economics::Cost;
+use eia::engine::{
     Cache, CacheConfig, GdsfPolicy, PRIORITY_SCALE, PutOptions, entry_size, gdsf_priority,
 };
 use std::time::Instant;
@@ -18,7 +18,7 @@ fn cache(entries: usize, initial: u32) -> Cache<GdsfPolicy> {
         initial,
     )
 }
-fn put(c: &mut Cache<GdsfPolicy>, k: &str, v: &str, cost: u64) -> Vec<eza::engine::Entry> {
+fn put(c: &mut Cache<GdsfPolicy>, k: &str, v: &str, cost: u64) -> Vec<eia::engine::Entry> {
     c.put(
         b(k),
         b(v),

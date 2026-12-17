@@ -1,8 +1,8 @@
 use bytes::Bytes;
-use eza::economics::CostInput;
-use eza::engine::{Cache, CacheConfig, EvictionPolicy, GdsfPolicy, LruPolicy, PutOptions};
-use eza::lease::{LeaseCoordinator, LeaseGrant};
-use eza::state::{AcquireResult, ServerState, StateConfig};
+use eia::economics::CostInput;
+use eia::engine::{Cache, CacheConfig, EvictionPolicy, GdsfPolicy, LruPolicy, PutOptions};
+use eia::lease::{LeaseCoordinator, LeaseGrant};
+use eia::state::{AcquireResult, ServerState, StateConfig};
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -218,7 +218,7 @@ pub fn run_trace(operations: &[Operation], variant: Variant) -> ResultRow {
                         op.key.clone(),
                         op.value.clone(),
                         PutOptions {
-                            cost: eza::economics::Cost { micro_usd: op.cost },
+                            cost: eia::economics::Cost { micro_usd: op.cost },
                             ..Default::default()
                         },
                         now,
@@ -305,7 +305,7 @@ fn run_stampede_baseline(rounds: usize, waiters: usize, variant: Variant) -> Res
                 key,
                 Bytes::from_static(b"computed"),
                 PutOptions {
-                    cost: eza::economics::Cost { micro_usd: 1000 },
+                    cost: eia::economics::Cost { micro_usd: 1000 },
                     ..Default::default()
                 },
                 now,

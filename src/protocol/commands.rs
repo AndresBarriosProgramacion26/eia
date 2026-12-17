@@ -187,7 +187,7 @@ fn execute<P: EvictionPolicy>(
             arity(a, 1, 1)?;
             let stats = state.stats();
             Ok(Frame::bulk(format!(
-                "# Server\r\nname:EZÃ\r\npolicy:{policy}\r\n# Memory\r\nentries:{}\r\nused_memory:{}\r\nshadow_metadata_bytes:{}\r\n",
+                "# Server\r\nname:EIA\r\npolicy:{policy}\r\n# Memory\r\nentries:{}\r\nused_memory:{}\r\nshadow_metadata_bytes:{}\r\n",
                 state.cache().entry_count(),
                 stats.production_bytes,
                 stats.shadow_metadata_bytes

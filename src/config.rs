@@ -9,7 +9,7 @@ pub enum PolicyChoice {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "EZÃ", about = "EZÃ economic cache server")]
+#[command(name = "EIA", about = "EIA economic cache server")]
 pub struct Cli {
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,
