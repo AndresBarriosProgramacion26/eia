@@ -16,7 +16,7 @@ pub struct Cli {
     pub host: String,
     #[arg(long, default_value_t = 6379)]
     pub port: u16,
-    /// Reserved for the Phase 6 metrics listener.
+    /// Port for the Prometheus metrics listener.
     #[arg(long, default_value_t = 9090)]
     pub metrics_port: u16,
     #[arg(long, default_value_t = 100_000)]
